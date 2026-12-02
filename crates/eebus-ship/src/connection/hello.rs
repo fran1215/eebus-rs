@@ -5,7 +5,8 @@
 //! (ask the peer for more time before its timer expires) and Prolongation-Request-
 //! Reply (the peer must answer a prolongation request).
 
-use std::time::{Duration, Instant};
+use core::time::Duration;
+use std::time::Instant;
 
 use super::{CloseReason, Connection, State, expired, millis};
 use crate::message::ShipMessage;
@@ -41,7 +42,7 @@ impl Hello {
 }
 
 impl Connection {
-    /// SME_HELLO_STATE_READY_INIT / SME_HELLO_STATE_PENDING_INIT.
+    /// `SME_HELLO_STATE_READY_INIT` / `SME_HELLO_STATE_PENDING_INIT`.
     pub(super) fn enter_hello(&mut self, now: Instant) {
         self.state = State::Hello;
         self.timers.wait_for_ready = Some(now + self.config.hello_timeout);
@@ -90,7 +91,8 @@ impl Connection {
                     self.decide_prolongation();
                     self.send_hello_update(now);
                 }
-                _ => {}
+                // "aborted" was handled above.
+                ConnectionHelloPhase::Pending | ConnectionHelloPhase::Aborted => {}
             }
             return;
         }
@@ -119,12 +121,10 @@ impl Connection {
     /// (Re)starts Send-Prolongation-Request-Timer from the peer's `waiting` value.
     fn schedule_prolongation_request(&mut self, waiting: Duration, now: Instant) {
         self.hello.peer_waiting = Some(waiting);
-        self.timers.send_prolongation = if waiting >= PROLONG_THRESHOLD {
-            let delay = waiting - PROLONG_WAITING_GAP;
-            (delay >= PROLONG_MIN).then(|| now + delay)
-        } else {
-            None
-        };
+        self.timers.send_prolongation = (waiting >= PROLONG_THRESHOLD)
+            .then(|| waiting.saturating_sub(PROLONG_WAITING_GAP))
+            .filter(|delay| *delay >= PROLONG_MIN)
+            .map(|delay| now + delay);
     }
 
     /// Common procedure to decide an incoming prolongation request.
@@ -142,7 +142,7 @@ impl Connection {
         }
     }
 
-    /// SME_HELLO_STATE_READY_TIMEOUT / SME_HELLO_STATE_PENDING_TIMEOUT.
+    /// `SME_HELLO_STATE_READY_TIMEOUT` / `SME_HELLO_STATE_PENDING_TIMEOUT`.
     pub(super) fn hello_timeouts(&mut self, now: Instant) {
         if self.state != State::Hello {
             return;
@@ -197,7 +197,7 @@ impl Connection {
         self.finish(reason);
     }
 
-    /// State HELLO_OK: continue with the protocol handshake.
+    /// State `HELLO_OK`: continue with the protocol handshake.
     fn hello_ok(&mut self, now: Instant) {
         self.timers.wait_for_ready = None;
         self.timers.send_prolongation = None;

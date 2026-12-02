@@ -2,15 +2,16 @@
 //!
 //! Two branches run in parallel, and keep running during data exchange:
 //!
-//! - SME_PIN_STATE_CHECK, this node's PIN ([`OwnPin`]): report the PIN requirement to
+//! - `SME_PIN_STATE_CHECK`, this node's PIN ([`OwnPin`]): report the PIN requirement to
 //!   the peer, verify the PINs it sends and impose penalties on invalid ones
 //!   (13.4.4.3.4).
-//! - SME_PIN_STATE_ASK, the peer's PIN: wait for the peer's PIN state and let the
+//! - `SME_PIN_STATE_ASK`, the peer's PIN: wait for the peer's PIN state and let the
 //!   application send the PIN ([`Connection::send_pin`]) if the peer expects one.
 //!
 //! Data exchange is enabled once neither side's PIN state is "required".
 
-use std::time::{Duration, Instant};
+use core::time::Duration;
+use std::time::Instant;
 
 use super::{CloseReason, CommandError, Config, Connection, Event, State, expired};
 use crate::NodePin;
@@ -20,7 +21,7 @@ use crate::model::{
     PinInputPermission, PinState,
 };
 
-/// SME_PIN_STATE_ASK_INIT: the peer's PIN state must arrive within 10 s.
+/// `SME_PIN_STATE_ASK_INIT`: the peer's PIN state must arrive within 10 s.
 const PEER_STATE_WAIT: Duration = Duration::from_secs(10);
 /// After sending a PIN, wait 30-120 s for a new PIN state (rule 9).
 const PIN_REPLY_WAIT: Duration = Duration::from_secs(60);
@@ -86,6 +87,7 @@ pub struct PinCheck {
 
 impl PinCheck {
     /// Check for a peer that has not sent an invalid PIN yet.
+    #[must_use]
     pub fn new(pin: NodePin) -> Self {
         Self {
             pin,
@@ -128,12 +130,12 @@ pub struct Restrictions {
 
 #[derive(Debug, Default)]
 pub(super) struct Pin {
-    /// This node's PIN requirement (SME_PIN_STATE_CHECK).
+    /// This node's PIN requirement (`SME_PIN_STATE_CHECK`).
     own: OwnPin,
     /// Latest PIN state of the peer; `None` while waiting for the first one.
     peer: Option<ConnectionPinState>,
     /// A PIN was sent and no answer has been received yet.
-    pin_sent: bool,
+    sent: bool,
     /// Restrictions reported by the last data exchange event.
     restrictions: Restrictions,
 }
@@ -222,7 +224,7 @@ impl Connection {
         }
     }
 
-    /// SME_PIN_STATE_CHECK_LISTEN / _BUSY_WAIT / _OK: the peer sent a PIN.
+    /// `SME_PIN_STATE_CHECK_LISTEN`, `_BUSY_WAIT` and `_OK`: the peer sent a PIN.
     fn own_pin_input(&mut self, input: &ConnectionPinInput, now: Instant) {
         // SME_PIN_STATE_CHECK_OK silently discards PINs.
         let Some(check) = self.pin.own.check_mut() else {
@@ -255,7 +257,7 @@ impl Connection {
         }
     }
 
-    /// SME_PIN_STATE_ASK_PROCESS: the peer sent its PIN state.
+    /// `SME_PIN_STATE_ASK_PROCESS`: the peer sent its PIN state.
     fn peer_pin_state(&mut self, state: ConnectionPinState, now: Instant) {
         // SME_PIN_STATE_ASK_OK discards further PIN states.
         if self
@@ -272,7 +274,7 @@ impl Connection {
         }
 
         self.timers.peer_pin = None;
-        self.pin.pin_sent = false;
+        self.pin.sent = false;
         self.pin.peer = Some(state);
         if expects_pin {
             self.emit(Event::PeerPinState(state));
@@ -287,10 +289,10 @@ impl Connection {
 
     /// The peer answered a PIN sent with [`Connection::send_pin`] with an error.
     fn peer_pin_error(&mut self, error: ConnectionPinError, now: Instant) {
-        if !self.pin.pin_sent || error.error != PinErrorCode::WrongPin {
+        if !self.pin.sent || error.error != PinErrorCode::WrongPin {
             return;
         }
-        self.pin.pin_sent = false;
+        self.pin.sent = false;
         self.timers.peer_pin = None;
         self.emit(Event::PinRejected);
         if self
@@ -366,7 +368,7 @@ impl Connection {
                 pin: pin.as_str().to_owned(),
             },
         )));
-        self.pin.pin_sent = true;
+        self.pin.sent = true;
         self.timers.pin_input = None;
         self.timers.peer_pin = Some(now + PIN_REPLY_WAIT);
         Ok(())

@@ -34,21 +34,24 @@ mod pin;
 
 pub use pin::{OwnPin, PinAttempts, PinCheck, Restrictions};
 
-use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use alloc::collections::VecDeque;
+use core::time::Duration;
+use std::time::Instant;
 
 use crate::NodePin;
 use crate::message::{CMI_HEAD_CONNECTION_DATA_PREPARATION, DecodeError, MessageType, ShipMessage};
 use crate::model::{
-    AccessMethods, ConnectionClose, ConnectionClosePhase, ConnectionCloseReason,
-    ConnectionPinState, ControlMessage, Data, DataHeader, HandshakeErrorCode,
-    MessageProtocolHandshake,
+    AccessMethods, AccessMethodsRequest, ConnectionClose, ConnectionClosePhase,
+    ConnectionCloseReason, ConnectionPinState, ControlMessage, Data, DataHeader, DnsSdMdns,
+    HandshakeErrorCode, MessageProtocolHandshake,
 };
 
 /// Role of this node on a connection: the client opened the connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
+    /// This node opened the connection.
     Client,
+    /// The peer opened the connection.
     Server,
 }
 
@@ -98,7 +101,7 @@ impl Config {
             close_timeout: Duration::from_millis(500),
             access_methods: AccessMethods {
                 id: ship_id.into(),
-                dns_sd_mdns: Some(Default::default()),
+                dns_sd_mdns: Some(DnsSdMdns {}),
                 dns: None,
             },
             protocol_ids: vec![crate::PROTOCOL_ID_SPINE.to_owned()],
@@ -182,7 +185,9 @@ pub enum CloseReason {
     HelloProtocolError,
     /// The protocol handshake failed; `local` if this node detected the error.
     HandshakeFailed {
+        /// The error that was sent or received.
         error: HandshakeErrorCode,
+        /// This node detected the error.
         local: bool,
     },
     /// The peer did not send its PIN state in time, either at the start of PIN
@@ -195,7 +200,9 @@ pub enum CloseReason {
     PinProtocolError,
     /// Regular termination; `local` if this node initiated it.
     Terminated {
+        /// The reason announced for the termination.
         reason: ConnectionCloseReason,
+        /// This node initiated the termination.
         local: bool,
     },
     /// The application closed the connection before data exchange started.
@@ -207,13 +214,19 @@ pub enum CloseReason {
 /// Coarse connection state, for diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Phase {
+    /// Connection Mode Initialisation.
     Cmi,
+    /// Waiting for mutual trust.
     Hello,
+    /// Agreeing on the SHIP version and message format.
     ProtocolHandshake,
+    /// Exchanging PIN requirements and PINs.
     PinVerification,
+    /// Application data can be exchanged.
     DataExchange,
     /// This node announced the termination and waits for the confirmation.
     Closing,
+    /// The connection is over.
     Closed,
 }
 
@@ -221,8 +234,10 @@ pub enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CommandError {
+    /// The command needs the data exchange state.
     #[error("data exchange is not enabled")]
     NotReady,
+    /// The peer's PIN state is neither "required" nor "optional".
     #[error("the peer does not expect a PIN")]
     PinNotExpected,
 }
@@ -307,12 +322,13 @@ pub struct Connection {
 impl Connection {
     /// Starts a connection right after the WebSocket was opened. A client sends its
     /// CMI message immediately.
+    #[must_use]
     pub fn new(role: Role, config: Config, now: Instant) -> Self {
         let mut config = config.clamped();
         let mut connection = Self {
             role,
             hello: hello::Hello::new(config.trusted),
-            pin: pin::Pin::new(std::mem::take(&mut config.own_pin)),
+            pin: pin::Pin::new(core::mem::take(&mut config.own_pin)),
             timers: Timers {
                 cmi: Some(now + config.cmi_timeout),
                 ..Timers::default()
@@ -330,11 +346,15 @@ impl Connection {
         connection
     }
 
-    pub fn role(&self) -> Role {
+    /// Role of this node on the connection.
+    #[must_use]
+    pub const fn role(&self) -> Role {
         self.role
     }
 
-    pub fn phase(&self) -> Phase {
+    /// The current phase of the connection.
+    #[must_use]
+    pub const fn phase(&self) -> Phase {
         match self.state {
             State::CmiClientWait | State::CmiServerWait => Phase::Cmi,
             State::Hello => Phase::Hello,
@@ -354,6 +374,7 @@ impl Connection {
     }
 
     /// When [`Connection::handle_timeout`] must be called next, if at all.
+    #[must_use]
     pub fn poll_timeout(&self) -> Option<Instant> {
         self.timers.next()
     }
@@ -363,7 +384,13 @@ impl Connection {
         match self.state {
             State::Closed => {}
             State::CmiClientWait | State::CmiServerWait => self.handle_cmi(frame, now),
-            _ => match ShipMessage::decode(frame) {
+            State::Hello
+            | State::HandshakeListenProposal
+            | State::HandshakeListenConfirm(_)
+            | State::HandshakeListenChoice
+            | State::PinVerification
+            | State::DataExchange
+            | State::Closing(_) => match ShipMessage::decode(frame) {
                 Ok(message) => self.handle_message(message, now),
                 // SHIP TS 13.4.2: unknown message types are silently discarded.
                 Err(DecodeError::ReservedType(_)) => {}
@@ -421,12 +448,21 @@ impl Connection {
                 self.state = State::Closing(reason);
             }
             State::Hello => self.hello_abort(CloseReason::LocalAbort),
-            _ => self.finish(CloseReason::LocalAbort),
+            State::CmiClientWait
+            | State::CmiServerWait
+            | State::HandshakeListenProposal
+            | State::HandshakeListenConfirm(_)
+            | State::HandshakeListenChoice
+            | State::PinVerification => self.finish(CloseReason::LocalAbort),
         }
     }
 
     /// Sends application data, e.g. a SPINE datagram with
     /// [`PROTOCOL_ID_SPINE`](crate::PROTOCOL_ID_SPINE).
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::NotReady`] outside the data exchange state.
     pub fn send_data(
         &mut self,
         protocol_id: impl Into<String>,
@@ -447,12 +483,16 @@ impl Connection {
 
     /// Asks the peer for its access methods; the answer arrives as
     /// [`Event::AccessMethods`].
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::NotReady`] outside the data exchange state.
     pub fn request_access_methods(&mut self) -> Result<(), CommandError> {
         if !matches!(self.state, State::DataExchange) {
             return Err(CommandError::NotReady);
         }
         self.send(ShipMessage::Control(ControlMessage::AccessMethodsRequest(
-            Default::default(),
+            AccessMethodsRequest {},
         )));
         Ok(())
     }
@@ -492,7 +532,7 @@ impl Connection {
 
     /// SHIP TS 13.4.3. Only the first two octets are evaluated.
     fn handle_cmi(&mut self, frame: &[u8], now: Instant) {
-        let valid = frame.first() == Some(&(MessageType::Init as u8))
+        let valid = frame.first() == Some(&u8::from(MessageType::Init))
             && frame.get(1) == Some(&CMI_HEAD_CONNECTION_DATA_PREPARATION);
         self.timers.cmi = None;
         if self.state == State::CmiServerWait {
@@ -529,7 +569,12 @@ impl Connection {
             }
             // Later states: the content may come from a newer specification version,
             // so it is skipped rather than treated as an error.
-            _ => {}
+            State::CmiClientWait
+            | State::CmiServerWait
+            | State::PinVerification
+            | State::DataExchange
+            | State::Closing(_)
+            | State::Closed => {}
         }
     }
 

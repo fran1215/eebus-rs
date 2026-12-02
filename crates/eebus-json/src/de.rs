@@ -27,6 +27,7 @@ pub struct Deserializer {
 
 impl Deserializer {
     /// Wraps an EEBUS JSON value.
+    #[must_use]
     pub fn new(value: Value) -> Self {
         Self { value }
     }
@@ -57,7 +58,7 @@ fn is_empty(value: &Value) -> bool {
         Value::Null => true,
         Value::Array(items) => items.is_empty(),
         Value::Object(members) => members.is_empty(),
-        _ => false,
+        Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
     }
 }
 
@@ -82,7 +83,9 @@ fn members(value: Value, expected: &dyn Expected) -> Result<Map<String, Value>, 
             }
             Ok(members)
         }
-        other => Err(invalid_type(&other, expected)),
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => {
+            Err(invalid_type(&other, expected))
+        }
     }
 }
 
@@ -116,14 +119,20 @@ impl<'de> de::Deserializer<'de> for Deserializer {
         match self.value {
             Value::Array(items) => visit_array(items, visitor),
             Value::Object(members) => visit_object(members, visitor),
-            scalar => scalar.deserialize_any(visitor),
+            scalar @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => {
+                scalar.deserialize_any(visitor)
+            }
         }
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self.value {
             Value::Null => visitor.visit_none(),
-            _ => visitor.visit_some(self),
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => visitor.visit_some(self),
         }
     }
 
@@ -154,7 +163,11 @@ impl<'de> de::Deserializer<'de> for Deserializer {
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self.value {
             Value::Array(items) => visit_array(items, visitor),
-            other => Err(invalid_type(&other, &visitor)),
+            other @ (Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Object(_)) => Err(invalid_type(&other, &visitor)),
         }
     }
 
@@ -197,7 +210,11 @@ impl<'de> de::Deserializer<'de> for Deserializer {
     ) -> Result<V::Value, Error> {
         let (variant, value) = match self.value {
             Value::String(variant) => (variant, None),
-            other => {
+            other @ (Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Array(_)
+            | Value::Object(_)) => {
                 let mut members = members(other, &visitor)?.into_iter();
                 match (members.next(), members.next()) {
                     (Some((variant, value)), None) => (variant, Some(value)),
@@ -224,7 +241,7 @@ impl<'de> de::Deserializer<'de> for Deserializer {
 }
 
 struct SeqDeserializer {
-    iter: std::vec::IntoIter<Value>,
+    iter: alloc::vec::IntoIter<Value>,
 }
 
 impl<'de> SeqAccess<'de> for SeqDeserializer {

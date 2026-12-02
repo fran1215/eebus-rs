@@ -13,17 +13,18 @@ fn frame(message_type: u8, json: &str) -> Vec<u8> {
     frame
 }
 
-fn assert_wire(message: ShipMessage, expected: &[u8]) {
+#[expect(clippy::unwrap_used, reason = "test helper: a failure fails the test")]
+fn assert_wire(message: &ShipMessage, expected: &[u8]) {
     assert_eq!(
         String::from_utf8_lossy(&message.encode()),
         String::from_utf8_lossy(expected)
     );
-    assert_eq!(ShipMessage::decode(expected).unwrap(), message);
+    assert_eq!(&ShipMessage::decode(expected).unwrap(), message);
 }
 
 #[test]
 fn cmi() {
-    assert_wire(ShipMessage::CMI, &[0x00, 0x00]);
+    assert_wire(&ShipMessage::CMI, &[0x00, 0x00]);
     // CmiRemainder is reserved for future use and ignored.
     assert_eq!(
         ShipMessage::decode(&[0x00, 0x00, 0xff]).unwrap(),
@@ -34,7 +35,7 @@ fn cmi() {
 #[test]
 fn connection_hello() {
     assert_wire(
-        ShipMessage::Control(ControlMessage::ConnectionHello(ConnectionHello {
+        &ShipMessage::Control(ControlMessage::ConnectionHello(ConnectionHello {
             phase: ConnectionHelloPhase::Ready,
             waiting: Some(60_000),
             prolongation_request: None,
@@ -45,7 +46,7 @@ fn connection_hello() {
         ),
     );
     assert_wire(
-        ShipMessage::Control(ControlMessage::ConnectionHello(ConnectionHello {
+        &ShipMessage::Control(ControlMessage::ConnectionHello(ConnectionHello {
             phase: ConnectionHelloPhase::Pending,
             waiting: None,
             prolongation_request: Some(true),
@@ -60,7 +61,7 @@ fn connection_hello() {
 #[test]
 fn protocol_handshake() {
     assert_wire(
-        ShipMessage::Control(ControlMessage::MessageProtocolHandshake(
+        &ShipMessage::Control(ControlMessage::MessageProtocolHandshake(
             MessageProtocolHandshake {
                 handshake_type: ProtocolHandshakeType::AnnounceMax,
                 version: SHIP_VERSION,
@@ -75,7 +76,7 @@ fn protocol_handshake() {
         ),
     );
     assert_wire(
-        ShipMessage::Control(ControlMessage::MessageProtocolHandshakeError(
+        &ShipMessage::Control(ControlMessage::MessageProtocolHandshakeError(
             MessageProtocolHandshakeError {
                 error: HandshakeErrorCode::SelectionMismatch,
             },
@@ -87,14 +88,14 @@ fn protocol_handshake() {
 #[test]
 fn pin_messages() {
     assert_wire(
-        ShipMessage::Control(ControlMessage::ConnectionPinState(ConnectionPinState {
+        &ShipMessage::Control(ControlMessage::ConnectionPinState(ConnectionPinState {
             pin_state: PinState::None,
             input_permission: None,
         })),
         &frame(1, r#"{"connectionPinState":[{"pinState":"none"}]}"#),
     );
     assert_wire(
-        ShipMessage::Control(ControlMessage::ConnectionPinState(ConnectionPinState {
+        &ShipMessage::Control(ControlMessage::ConnectionPinState(ConnectionPinState {
             pin_state: PinState::Required,
             input_permission: Some(PinInputPermission::Ok),
         })),
@@ -104,13 +105,13 @@ fn pin_messages() {
         ),
     );
     assert_wire(
-        ShipMessage::Control(ControlMessage::ConnectionPinInput(ConnectionPinInput {
+        &ShipMessage::Control(ControlMessage::ConnectionPinInput(ConnectionPinInput {
             pin: "12abc34d".to_owned(),
         })),
         &frame(1, r#"{"connectionPinInput":[{"pin":"12abc34d"}]}"#),
     );
     assert_wire(
-        ShipMessage::Control(ControlMessage::ConnectionPinError(ConnectionPinError {
+        &ShipMessage::Control(ControlMessage::ConnectionPinError(ConnectionPinError {
             error: PinErrorCode::WrongPin,
         })),
         &frame(1, r#"{"connectionPinError":[{"error":1}]}"#),
@@ -120,13 +121,13 @@ fn pin_messages() {
 #[test]
 fn access_methods() {
     assert_wire(
-        ShipMessage::Control(ControlMessage::AccessMethodsRequest(
+        &ShipMessage::Control(ControlMessage::AccessMethodsRequest(
             AccessMethodsRequest {},
         )),
         &frame(1, r#"{"accessMethodsRequest":[]}"#),
     );
     assert_wire(
-        ShipMessage::Control(ControlMessage::AccessMethods(AccessMethods {
+        &ShipMessage::Control(ControlMessage::AccessMethods(AccessMethods {
             id: "Example-Heatpump-1234".to_owned(),
             dns_sd_mdns: Some(DnsSdMdns {}),
             dns: None,
@@ -145,7 +146,7 @@ fn data_payload_is_passed_through() {
         {"payload": [{"cmd": [[{"nodeManagementDetailedDiscoveryData": []}]]}]}
     ]});
     assert_wire(
-        ShipMessage::Data(Data {
+        &ShipMessage::Data(Data {
             header: DataHeader {
                 protocol_id: PROTOCOL_ID_SPINE.to_owned(),
             },
@@ -162,7 +163,7 @@ fn data_payload_is_passed_through() {
 #[test]
 fn connection_close() {
     assert_wire(
-        ShipMessage::End(ConnectionClose {
+        &ShipMessage::End(ConnectionClose {
             phase: ConnectionClosePhase::Announce,
             max_time: Some(500),
             reason: Some(ConnectionCloseReason::RemovedConnection),

@@ -4,7 +4,11 @@ description = "Generates the eebus-spine-model crate from the EEBUS SPINE XSDs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 publish = false
 
 [dependencies]

@@ -4,8 +4,12 @@
 //! cargo run -p spine-codegen -- doc/XSDs crates/eebus-spine-model/src/generated
 //! ```
 //!
-//! Previously generated files in the output directory are replaced; other files there
-//! are left alone. The output is formatted with `rustfmt` when it is available.
+//! One module per XSD file is written to the output directory, and the root module
+//! that declares them next to it (`generated.rs` for `generated/`). Previously
+//! generated files are replaced; other files are left alone. The output is formatted
+//! with `rustfmt` when it is available.
+
+extern crate alloc;
 
 mod emit;
 mod schema;
@@ -14,8 +18,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context as _, Result, bail};
 
+#[expect(
+    clippy::print_stderr,
+    reason = "a command-line tool reports to the terminal"
+)]
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let (Some(xsd_dir), Some(out_dir), None) = (args.next(), args.next(), args.next()) else {
@@ -24,20 +32,25 @@ fn main() -> Result<()> {
     let (xsd_dir, out_dir) = (PathBuf::from(xsd_dir), PathBuf::from(out_dir));
 
     let schema = schema::Schema::load(&xsd_dir)?;
-    let modules = emit::generate(&schema)?;
+    let generated = emit::generate(&schema)?;
 
     fs::create_dir_all(&out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
     remove_generated_files(&out_dir)?;
-    let mut written = Vec::new();
-    for module in &modules {
-        let path = out_dir.join(format!("{}.rs", module.name));
-        fs::write(&path, &module.code).with_context(|| format!("writing {}", path.display()))?;
-        written.push(path);
+    let root = out_dir.with_extension("rs");
+    let mut files = vec![(root, &generated.root)];
+    files.extend(
+        generated
+            .modules
+            .iter()
+            .map(|module| (out_dir.join(format!("{}.rs", module.name)), &module.code)),
+    );
+    for (path, code) in &files {
+        fs::write(path, code).with_context(|| format!("writing {}", path.display()))?;
     }
 
     match Command::new("rustfmt")
         .args(["--edition", "2024"])
-        .args(&written)
+        .args(files.iter().map(|(path, _)| path))
         .status()
     {
         Ok(status) if status.success() => {}
@@ -50,7 +63,7 @@ fn main() -> Result<()> {
         schema.version,
         schema.simple_types.len(),
         schema.complex_types.len(),
-        modules.len(),
+        generated.modules.len(),
         out_dir.display()
     );
     Ok(())

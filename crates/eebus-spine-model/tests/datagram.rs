@@ -3,6 +3,11 @@
 
 use eebus_spine_model::*;
 
+#[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test helper: a failure fails the calling test"
+)]
 fn roundtrip(json: &str) -> Datagram {
     let datagram: Datagram = eebus_json::from_str(json).expect("datagram parses");
     assert_eq!(eebus_json::to_string(&datagram).unwrap(), json);
@@ -158,7 +163,7 @@ fn unknown_elements_are_ignored() {
     assert_eq!(
         datagram.datagram.payload.cmd[0].data,
         Some(DataChoiceGroup::DeviceClassificationManufacturerData(
-            Default::default()
+            DeviceClassificationManufacturerDataType::default()
         ))
     );
 }

@@ -3,7 +3,7 @@
 //! One SHIP message is the payload of one WebSocket binary frame: a type octet
 //! followed by the value, which is JSON-UTF8 for every message defined so far.
 
-use std::fmt;
+use core::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -15,12 +15,26 @@ pub const CMI_HEAD_CONNECTION_DATA_PREPARATION: u8 = 0;
 
 /// The leading octet of a SHIP message (Table 13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
 pub enum MessageType {
-    Init = 0,
-    Control = 1,
-    Data = 2,
-    End = 3,
+    /// 0: Connection Mode Initialisation.
+    Init,
+    /// 1: SME control message.
+    Control,
+    /// 2: application data.
+    Data,
+    /// 3: connection termination.
+    End,
+}
+
+impl From<MessageType> for u8 {
+    fn from(message_type: MessageType) -> Self {
+        match message_type {
+            MessageType::Init => 0,
+            MessageType::Control => 1,
+            MessageType::Data => 2,
+            MessageType::End => 3,
+        }
+    }
 }
 
 impl TryFrom<u8> for MessageType {
@@ -53,7 +67,11 @@ impl fmt::Display for MessageType {
 pub enum ShipMessage {
     /// Connection Mode Initialisation (SHIP TS 13.4.3). Only `CmiHead` is analysed;
     /// `CmiRemainder` is reserved for future use and dropped.
-    Init { cmi_head: u8 },
+    Init {
+        /// `CmiHead`; [`CMI_HEAD_CONNECTION_DATA_PREPARATION`] is the only value
+        /// defined so far.
+        cmi_head: u8,
+    },
     /// SME control message (hello, handshake, PIN, access methods).
     Control(ControlMessage),
     /// Application data, e.g. SPINE (SHIP TS 13.4.5).
@@ -64,17 +82,23 @@ pub enum ShipMessage {
 
 /// Error decoding a received SHIP message.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum DecodeError {
+    /// The frame has no octets.
     #[error("empty SHIP message")]
     Empty,
     /// The receiver SHALL silently discard the message or close the channel.
     #[error("SHIP message type {0} is reserved for future use")]
     ReservedType(u8),
+    /// An init message without the `CmiHead` octet.
     #[error("SHIP init message without CmiHead")]
     MissingCmiHead,
-    #[error("invalid SHIP {message_type} message: {source}")]
+    /// The value of a message is not valid JSON or does not match its type.
+    #[error("invalid SHIP {message_type} message")]
     Json {
+        /// Type of the message.
         message_type: MessageType,
+        /// What is wrong with the JSON.
         #[source]
         source: serde_json::Error,
     },
@@ -97,7 +121,9 @@ impl ShipMessage {
         cmi_head: CMI_HEAD_CONNECTION_DATA_PREPARATION,
     };
 
-    pub fn message_type(&self) -> MessageType {
+    /// The type octet of the message.
+    #[must_use]
+    pub const fn message_type(&self) -> MessageType {
         match self {
             Self::Init { .. } => MessageType::Init,
             Self::Control(_) => MessageType::Control,
@@ -107,24 +133,40 @@ impl ShipMessage {
     }
 
     /// Encodes the message as a WebSocket binary frame payload (JSON-UTF8 format).
+    ///
+    /// # Panics
+    ///
+    /// Never: SHIP messages always serialize to JSON objects with string keys.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "SHIP messages always serialize to JSON objects with string keys"
+    )]
     pub fn encode(&self) -> Vec<u8> {
         let value = match self {
-            Self::Init { cmi_head } => return vec![MessageType::Init as u8, *cmi_head],
+            Self::Init { cmi_head } => return vec![u8::from(MessageType::Init), *cmi_head],
             Self::Control(control) => eebus_json::to_value(control),
             Self::Data(data) => data_document(data),
             Self::End(close) => eebus_json::to_value(&EndDocument {
                 connection_close: *close,
             }),
         }
-        // SHIP types have string keys and derived impls only, so conversion cannot fail.
         .expect("SHIP message is always representable as JSON");
 
-        let mut frame = vec![self.message_type() as u8];
-        serde_json::to_writer(&mut frame, &value).expect("writing JSON to a Vec cannot fail");
+        let json = value.to_string();
+        let mut frame = Vec::with_capacity(1 + json.len());
+        frame.push(u8::from(self.message_type()));
+        frame.extend_from_slice(json.as_bytes());
         frame
     }
 
     /// Decodes a WebSocket binary frame payload.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::ReservedType`] for an unknown type octet (SHIP TS 13.4.2 lets the
+    /// receiver discard such messages), otherwise the other [`DecodeError`] variants
+    /// for a malformed frame.
     pub fn decode(frame: &[u8]) -> Result<Self, DecodeError> {
         let (&type_octet, value) = frame.split_first().ok_or(DecodeError::Empty)?;
         let message_type = MessageType::try_from(type_octet)?;

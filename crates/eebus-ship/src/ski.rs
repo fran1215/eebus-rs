@@ -1,7 +1,7 @@
 //! Subject Key Identifier of a SHIP node (SHIP TS 12.2).
 
-use std::fmt;
-use std::str::FromStr;
+use core::fmt;
+use core::str::FromStr;
 
 /// The 20-byte Subject Key Identifier that identifies a SHIP node's public key.
 ///
@@ -17,18 +17,24 @@ use std::str::FromStr;
 pub struct Ski([u8; 20]);
 
 impl Ski {
+    /// Length of an SKI in bytes.
     pub const LEN: usize = 20;
 
+    /// The SKI with these bytes.
+    #[must_use]
     pub const fn from_bytes(bytes: [u8; Self::LEN]) -> Self {
         Self(bytes)
     }
 
+    /// The bytes of the SKI.
+    #[must_use]
     pub const fn as_bytes(&self) -> &[u8; Self::LEN] {
         &self.0
     }
 
     /// Grouped upper-case form for display to users (SHIP TS 12.2), e.g.
     /// `1234 AAAA FFFF 1111 CCCC 3333 EEEE DDDD 9999 2222`.
+    #[must_use]
     pub fn to_user_string(&self) -> String {
         crate::group_by_four(&format!("{self:X}"))
     }
@@ -73,8 +79,8 @@ impl FromStr for Ski {
             let (Some(Some(high)), Some(Some(low))) = (digits.next(), digits.next()) else {
                 return Err(ParseSkiError);
             };
-            // Both digits are < 16, so the value fits in a byte.
-            *byte = (high * 16 + low) as u8;
+            // Both digits are < 16, so the value always fits in a byte.
+            *byte = u8::try_from(high * 16 + low).map_err(|_| ParseSkiError)?;
         }
         match digits.next() {
             None => Ok(Self(bytes)),

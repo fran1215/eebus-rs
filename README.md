@@ -3,15 +3,15 @@
 A Rust implementation of the [EEBUS](https://www.eebus.org) protocol stack: **SHIP** (Smart Home IP,
 the secure transport) and **SPINE** (the device/feature data model and datagram protocol).
 
-> **Status:** early development. The EEBUS JSON encoding, the SHIP message model and the SPINE
-> data model (generated from the XSDs) are in place; the SHIP connection state machines, the
-> network transport and the SPINE protocol logic are next. APIs will change.
+> **Status:** early development. SHIP works end to end (discovery, TLS, WebSocket, the full
+> connection state machine) and has been tested against eebus-go; the SPINE data model is
+> generated from the XSDs, and the SPINE protocol logic is next. APIs will change.
 
 ## Design
 
 The protocol logic is **sans-IO**: the SHIP and SPINE crates are deterministic state machines that
 take bytes and timer events and return bytes and actions. They never touch sockets, clocks or
-threads. A separate transport crate binds them to tokio, rustls and mDNS. This keeps the protocol
+threads. A separate transport crate binds them to tokio, OpenSSL and mDNS. This keeps the protocol
 logic testable without a network and portable to other runtimes or embedded targets (e.g.
 ESP32 with esp-idf) later.
 
@@ -35,7 +35,7 @@ ESP32 with esp-idf) later.
 | ----- | ------ | ------- |
 | [`eebus-json`](crates/eebus-json) | ✅ usable | Serde support for EEBUS JSON, where every XSD complex type is an array of single-key objects (`{"a":[{"b":1},{"c":2}]}`). |
 | [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI and PIN types, and the connection state machine (CMI → Hello → handshake → PIN → data exchange → close). |
-| `eebus-ship-tokio` | planned | Network transport for SHIP. |
+| [`eebus-ship-tokio`](crates/eebus-ship-tokio) | ✅ usable | SHIP over the network: node identity (certificate, SKI), TLS 1.2 with OpenSSL, WebSocket, keepalive, mDNS announce/browse. |
 | [`eebus-spine-model`](crates/eebus-spine-model) | ✅ generated | All SPINE 1.3.0 data types (datagram, commands, every function), generated from the XSDs. |
 | `eebus-spine` | planned | SPINE device model, node management, bindings and subscriptions. |
 | [`spine-codegen`](tools/spine-codegen) | tool | Generates `eebus-spine-model` from the XSDs (not published). |
@@ -52,10 +52,15 @@ implementation (e.g. [eebus-go](https://github.com/enbility/eebus-go)) and excha
       verification, Access methods, Close
 - [x] PIN verification in both directions: the peer's PIN, and an optional PIN for this node
       (required/optional, brute-force penalties that the application persists, SHIP TS 13.4.4.3.4)
-- [ ] Certificates: self-signed node certificate generation, SKI derivation (RFC 3280 method 1)
-- [ ] Transport: TLS 1.2 (`TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`) with SKI trust, WebSocket,
-      mDNS announce/browse, reconnection
-- [ ] Interop test against eebus-go
+- [x] Certificates: self-signed node certificate generation, SKI derivation (RFC 3280 method 1)
+- [x] Transport: TLS 1.2 with both SHIP cipher suites (the mandatory AES-128-CBC-SHA256 and
+      AES-128-GCM-SHA256), 1024-byte records, SKI-based trust, WebSocket subprotocol `ship`,
+      ping/pong keepalive, mDNS announce/browse
+- [x] Interop test against eebus-go (v0.7.0 `cmd/hems`): discovery both ways, TLS, SHIP up to data
+      exchange in both roles, access methods, SPINE `data` frames, keepalive
+- [ ] Node manager: reconnection with backoff, double-connection resolution by SKI (SHIP TS
+      12.2.2), connection limits (SHIP TS 8.1), mDNS name conflicts
+- [ ] TLS session resumption for outgoing connections (SHIP TS 9.6; incoming ones resume already)
 
 **Milestone 2: SPINE basics.**
 
@@ -82,14 +87,33 @@ The specifications are © EEBus Initiative e.V. and available from
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo fmt --all
 ```
 
-The minimum supported Rust version is 1.85 (edition 2024).
+The minimum supported Rust version is 1.85 (edition 2024). Lints are configured in the workspace
+`Cargo.toml` (clippy `pedantic` and `cargo` plus a set of restriction lints, and `missing_docs`);
+silence a lint only with `#[expect(..., reason = "...")]`, never `#[allow]`.
+
+The mDNS test needs multicast networking and is ignored by default:
+`cargo test -p eebus-ship-tokio -- --ignored`.
+
+### Trying it against eebus-go
+
+`crates/eebus-ship-tokio/examples/ship_node.rs` is a SHIP node that prints every event. Run it
+with the SKI of the peer to trust, then start eebus-go's demo HEMS with the SKI it printed (without
+spaces); `go run ./cmd/hems 4712` without further arguments prints a certificate and key to use.
+
+```sh
+cargo run -p eebus-ship-tokio --example ship_node -- 4711 ./ship-node <eebus-go SKI>
+go run ./cmd/hems 4712 <ship_node SKI> hems.crt hems.key   # in eebus-go
+```
+
+Add `--connect` to make `ship_node` connect to the trusted nodes it discovers.
 
 ### Regenerating the SPINE model
 
-`crates/eebus-spine-model/src/generated/` is produced by `tools/spine-codegen` from the SPINE XSDs
+`crates/eebus-spine-model/src/generated.rs` and `generated/` are produced by `tools/spine-codegen` from the SPINE XSDs
 and must not be edited by hand. After changing the generator or the XSDs, run:
 
 ```sh
@@ -98,3 +122,15 @@ cargo run -p spine-codegen -- doc/XSDs crates/eebus-spine-model/src/generated
 
 The generator rejects XSD constructs it does not support instead of guessing, and its output is
 deterministic, so a regeneration with unchanged inputs produces no diff.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this
+project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any
+additional terms or conditions.
+
+The EEBUS specifications and XSDs under `doc/` are © EEBus Initiative e.V. and are not covered by
+this license.

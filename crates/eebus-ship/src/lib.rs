@@ -14,7 +14,10 @@
 //!
 //! Sockets, TLS and mDNS belong to a transport crate.
 
+extern crate alloc;
+
 pub mod connection;
+pub mod discovery;
 pub mod message;
 pub mod model;
 mod node_pin;

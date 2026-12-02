@@ -4,7 +4,8 @@
 //! a version and one format, and the client confirms by echoing the selection. This
 //! implementation supports SHIP 1.0 with JSON-UTF8 only.
 
-use std::time::{Duration, Instant};
+use core::time::Duration;
+use std::time::Instant;
 
 use super::{CloseReason, Connection, Role, State};
 use crate::message::ShipMessage;
@@ -28,7 +29,7 @@ fn handshake(handshake_type: ProtocolHandshakeType) -> MessageProtocolHandshake 
 }
 
 impl Connection {
-    /// SME_PROT_H_STATE_SERVER_INIT / SME_PROT_H_STATE_CLIENT_INIT.
+    /// `SME_PROT_H_STATE_SERVER_INIT` / `SME_PROT_H_STATE_CLIENT_INIT`.
     pub(super) fn enter_handshake(&mut self, now: Instant) {
         self.timers.handshake = Some(now + WAIT);
         self.state = match self.role {
@@ -55,11 +56,21 @@ impl Connection {
                     local: false,
                 });
             }
-            _ => return self.handshake_abort(HandshakeErrorCode::UnexpectedMessage),
+            ShipMessage::Init { .. }
+            | ShipMessage::Data(_)
+            | ShipMessage::End(_)
+            | ShipMessage::Control(
+                ControlMessage::ConnectionHello(_)
+                | ControlMessage::ConnectionPinState(_)
+                | ControlMessage::ConnectionPinInput(_)
+                | ControlMessage::ConnectionPinError(_)
+                | ControlMessage::AccessMethodsRequest(_)
+                | ControlMessage::AccessMethods(_),
+            ) => return self.handshake_abort(HandshakeErrorCode::UnexpectedMessage),
         };
         self.timers.handshake = None;
 
-        match std::mem::replace(&mut self.state, State::HandshakeListenProposal) {
+        match core::mem::replace(&mut self.state, State::HandshakeListenProposal) {
             // SME_PROT_H_STATE_SERVER_LISTEN_PROPOSAL
             State::HandshakeListenProposal => {
                 // A client supports every version from 1.0 up to the one it announces.
@@ -95,7 +106,14 @@ impl Connection {
                     self.handshake_abort(HandshakeErrorCode::SelectionMismatch);
                 }
             }
-            other => unreachable!("handshake message handled in state {other:?}"),
+            // Only called in the handshake states; anything else is left untouched.
+            other @ (State::CmiClientWait
+            | State::CmiServerWait
+            | State::Hello
+            | State::PinVerification
+            | State::DataExchange
+            | State::Closing(_)
+            | State::Closed) => self.state = other,
         }
     }
 
@@ -108,7 +126,7 @@ impl Connection {
         self.finish(CloseReason::HandshakeFailed { error, local: true });
     }
 
-    /// SME_PROT_H_STATE_CLIENT_OK / SME_PROT_H_STATE_SERVER_OK.
+    /// `SME_PROT_H_STATE_CLIENT_OK` / `SME_PROT_H_STATE_SERVER_OK`.
     fn handshake_ok(&mut self, now: Instant) {
         self.enter_pin_verification(now);
     }

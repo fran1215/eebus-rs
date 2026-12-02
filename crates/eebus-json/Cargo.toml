@@ -4,7 +4,11 @@ description = "EEBUS JSON representation (SHIP TS chapter 11) for serde types"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 serde.workspace = true

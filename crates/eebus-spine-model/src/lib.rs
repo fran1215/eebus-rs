@@ -28,5 +28,6 @@ use serde::{Deserialize, Serialize};
 /// This is the `payload` of a SHIP `data` message whose `protocolId` is `ee1.0`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Datagram {
+    /// The root element `datagram`.
     pub datagram: DatagramType,
 }

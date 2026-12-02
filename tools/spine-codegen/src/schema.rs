@@ -3,21 +3,21 @@
 //! Anything outside that subset is rejected with an error instead of being guessed,
 //! so a new XSD release that uses new constructs fails loudly.
 
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use roxmltree::Node;
 
 /// Reference to a type: an XSD built-in or a named SPINE type.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TypeRef {
+pub(super) enum TypeRef {
     Builtin(Builtin),
     Named(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Builtin {
+pub(super) enum Builtin {
     Boolean,
     String,
     Date,
@@ -66,7 +66,7 @@ impl Builtin {
 
 /// How often a particle may occur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Occurs {
+pub(super) enum Occurs {
     /// Exactly once.
     Required,
     /// Zero or one time.
@@ -93,7 +93,7 @@ impl Occurs {
 
     /// Occurrence of a particle with occurrence `inner` inside a sequence or group
     /// that itself occurs `self` times.
-    pub fn nest(self, inner: Self) -> Result<Self> {
+    pub(super) fn nest(self, inner: Self) -> Result<Self> {
         Ok(match (self, inner) {
             (Self::Required, inner) => inner,
             (Self::Optional, Self::List) => Self::List,
@@ -104,7 +104,7 @@ impl Occurs {
 }
 
 #[derive(Debug, Clone)]
-pub enum Particle {
+pub(super) enum Particle {
     Element {
         name: String,
         ty: TypeRef,
@@ -115,13 +115,13 @@ pub enum Particle {
         occurs: Occurs,
     },
     Sequence {
-        particles: Vec<Particle>,
+        particles: Vec<Self>,
         occurs: Occurs,
     },
 }
 
 #[derive(Debug, Clone)]
-pub enum SimpleType {
+pub(super) enum SimpleType {
     /// A restriction without enumerations (facets are not enforced), or a union of
     /// built-in types (represented as text).
     Alias(TypeRef),
@@ -136,7 +136,7 @@ pub enum SimpleType {
 }
 
 #[derive(Debug, Clone)]
-pub enum ComplexType {
+pub(super) enum ComplexType {
     Empty,
     Sequence(Vec<Particle>),
     /// `simpleContent` extension or `complexContent` restriction: same JSON shape as
@@ -149,14 +149,14 @@ pub enum ComplexType {
 }
 
 #[derive(Debug, Clone)]
-pub enum Group {
+pub(super) enum Group {
     Sequence(Vec<Particle>),
     /// Names of the global elements to choose from.
     Choice(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ItemKind {
+pub(super) enum ItemKind {
     SimpleType,
     ComplexType,
     ChoiceGroup,
@@ -164,19 +164,19 @@ pub enum ItemKind {
 
 /// Items declared in one XSD file, in document order.
 #[derive(Debug)]
-pub struct SchemaFile {
-    pub file_name: String,
-    pub items: Vec<(ItemKind, String)>,
+pub(super) struct SchemaFile {
+    pub(super) file_name: String,
+    pub(super) items: Vec<(ItemKind, String)>,
 }
 
 #[derive(Debug, Default)]
-pub struct Schema {
-    pub version: String,
-    pub files: Vec<SchemaFile>,
-    pub simple_types: BTreeMap<String, SimpleType>,
-    pub complex_types: BTreeMap<String, ComplexType>,
-    pub elements: BTreeMap<String, TypeRef>,
-    pub groups: BTreeMap<String, Group>,
+pub(super) struct Schema {
+    pub(super) version: String,
+    pub(super) files: Vec<SchemaFile>,
+    pub(super) simple_types: BTreeMap<String, SimpleType>,
+    pub(super) complex_types: BTreeMap<String, ComplexType>,
+    pub(super) elements: BTreeMap<String, TypeRef>,
+    pub(super) groups: BTreeMap<String, Group>,
 }
 
 fn children<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
@@ -246,7 +246,7 @@ fn element_type(node: Node<'_, '_>) -> Result<TypeRef> {
 
 impl Schema {
     /// Loads every `*.xsd` file of a directory.
-    pub fn load(dir: &Path) -> Result<Self> {
+    pub(super) fn load(dir: &Path) -> Result<Self> {
         let mut paths = std::fs::read_dir(dir)
             .with_context(|| format!("reading {}", dir.display()))?
             .map(|entry| entry.map(|e| e.path()))
@@ -304,7 +304,7 @@ impl Schema {
                 "mixed schema versions {} and {version}",
                 self.version
             );
-            self.version = version.to_owned();
+            version.clone_into(&mut self.version);
         }
 
         let mut items = Vec::new();
@@ -317,7 +317,7 @@ impl Schema {
             let context = || format!("xs:{kind} {name}");
             let item = match kind {
                 "simpleType" => {
-                    let ty = self.parse_simple_type(node).with_context(context)?;
+                    let ty = Self::parse_simple_type(node).with_context(context)?;
                     ensure!(
                         self.simple_types.insert(name.clone(), ty).is_none(),
                         "duplicate {name}"
@@ -351,7 +351,7 @@ impl Schema {
         Ok(())
     }
 
-    fn parse_simple_type(&self, node: Node<'_, '_>) -> Result<SimpleType> {
+    fn parse_simple_type(node: Node<'_, '_>) -> Result<SimpleType> {
         let content = only_child(node)?;
         match content.tag_name().name() {
             "restriction" => {
@@ -430,21 +430,18 @@ impl Schema {
                 let occurs = Occurs::parse(node)?;
                 Ok(match node.tag_name().name() {
                     "element" => {
-                        let (name, ty) = match node.attribute("ref") {
-                            Some(reference) => {
-                                let name = local(reference);
-                                let ty = self
-                                    .elements
-                                    .get(name)
-                                    .with_context(|| format!("unknown element {name}"))?;
-                                (name.to_owned(), ty.clone())
-                            }
-                            None => {
-                                let name = attr(node, "name")?;
-                                let ty = element_type(node)
-                                    .with_context(|| format!("element {name}"))?;
-                                (name.to_owned(), ty)
-                            }
+                        let (name, ty) = if let Some(reference) = node.attribute("ref") {
+                            let name = local(reference);
+                            let ty = self
+                                .elements
+                                .get(name)
+                                .with_context(|| format!("unknown element {name}"))?;
+                            (name.to_owned(), ty.clone())
+                        } else {
+                            let name = attr(node, "name")?;
+                            let ty =
+                                element_type(node).with_context(|| format!("element {name}"))?;
+                            (name.to_owned(), ty)
                         };
                         Particle::Element { name, ty, occurs }
                     }

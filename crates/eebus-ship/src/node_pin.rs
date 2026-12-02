@@ -24,11 +24,13 @@ const DIGITS: RangeInclusive<usize> = 8..=16;
 
 impl NodePin {
     /// The digits in upper case without spaces, as sent in an SME "PIN input" message.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// Grouped form for users (SHIP TS 12.5), e.g. `5555 AAAA FF`.
+    #[must_use]
     pub fn to_user_string(&self) -> String {
         crate::group_by_four(&self.0)
     }

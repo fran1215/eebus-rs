@@ -1,0 +1,212 @@
+//! Announcing and finding SHIP nodes with mDNS / DNS-SD (SHIP TS 7), using `mdns-sd`.
+
+use core::net::IpAddr;
+
+use eebus_ship::discovery::{TxtError, TxtRecord};
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use tracing::debug;
+
+/// The SHIP service type in the mDNS domain.
+pub const SERVICE_DOMAIN: &str = "_ship._tcp.local.";
+
+/// Error of the mDNS service.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DiscoveryError {
+    /// The mDNS daemon reported an error.
+    #[error("mDNS error")]
+    Mdns(#[from] mdns_sd::Error),
+    /// The TXT record to announce is invalid.
+    #[error("invalid TXT record")]
+    Txt(#[from] TxtError),
+}
+
+/// What a SHIP node announces about itself (SHIP TS 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Announcement {
+    /// Instance name: user friendly and at most 63 bytes, such as
+    /// `Dishwasher ExampleCompany EEB01M3EU` (SHIP TS 7.1).
+    pub instance: String,
+    /// Unique host name without `.local.`, at most 63 bytes; SHIP TS 7.3 suggests the
+    /// SHIP ID.
+    pub host: String,
+    /// Port of the [`ShipListener`](crate::ShipListener).
+    pub port: u16,
+    /// The TXT record.
+    pub txt: TxtRecord,
+}
+
+/// The full DNS-SD name of an announced service, used to withdraw it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ServiceName(String);
+
+impl ServiceName {
+    /// The name, e.g. `Dishwasher ExampleCompany EEB01M3EU._ship._tcp.local.`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A SHIP node found on the network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredNode {
+    /// Full DNS-SD name of the service.
+    pub name: ServiceName,
+    /// mDNS host name, e.g. `EXAMPLEBRAND-EEB01M3EU-001122334455.local.`; pass it to
+    /// [`ShipConnector::connect`](crate::ShipConnector::connect).
+    pub host: String,
+    /// Port of the node's SHIP server.
+    pub port: u16,
+    /// Addresses of the host.
+    pub addresses: Vec<IpAddr>,
+    /// The node's TXT record.
+    pub txt: TxtRecord,
+}
+
+/// A change of the SHIP nodes on the network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DiscoveryEvent {
+    /// A node was found, or its announcement changed.
+    Found(DiscoveredNode),
+    /// A node withdrew its announcement or its announcement expired; it is offline
+    /// (SHIP TS 8.2).
+    Removed(ServiceName),
+}
+
+/// The mDNS service: announces this node and browses for others. It runs in a thread
+/// of its own; cloning it gives another handle to the same service.
+#[derive(Clone)]
+pub struct Discovery {
+    daemon: ServiceDaemon,
+}
+
+impl core::fmt::Debug for Discovery {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Discovery").finish_non_exhaustive()
+    }
+}
+
+impl Discovery {
+    /// Starts the mDNS service.
+    ///
+    /// # Errors
+    ///
+    /// [`DiscoveryError::Mdns`] if the mDNS sockets cannot be opened.
+    pub fn new() -> Result<Self, DiscoveryError> {
+        Ok(Self {
+            daemon: ServiceDaemon::new()?,
+        })
+    }
+
+    /// Announces this node on all network interfaces.
+    ///
+    /// # Errors
+    ///
+    /// [`DiscoveryError::Txt`] for an invalid TXT record, [`DiscoveryError::Mdns`]
+    /// for an invalid name or if the service is not running.
+    pub fn announce(&self, announcement: &Announcement) -> Result<ServiceName, DiscoveryError> {
+        let pairs = announcement.txt.to_pairs()?;
+        let host = format!("{}.local.", announcement.host.trim_end_matches(".local."));
+        let service = ServiceInfo::new(
+            SERVICE_DOMAIN,
+            &announcement.instance,
+            &host,
+            (),
+            announcement.port,
+            pairs.as_slice(),
+        )?
+        .enable_addr_auto();
+        let name = ServiceName(service.get_fullname().to_owned());
+        self.daemon.register(service)?;
+        Ok(name)
+    }
+
+    /// Withdraws an announcement.
+    ///
+    /// # Errors
+    ///
+    /// [`DiscoveryError::Mdns`] if the service is not running.
+    pub fn withdraw(&self, name: &ServiceName) -> Result<(), DiscoveryError> {
+        // The returned channel only reports when the goodbye packets went out.
+        drop(self.daemon.unregister(&name.0)?);
+        Ok(())
+    }
+
+    /// Browses for SHIP nodes.
+    ///
+    /// # Errors
+    ///
+    /// [`DiscoveryError::Mdns`] if the service is not running.
+    pub fn browse(&self) -> Result<Browser, DiscoveryError> {
+        Ok(Browser {
+            events: self.daemon.browse(SERVICE_DOMAIN)?,
+        })
+    }
+
+    /// Stops the mDNS service, withdrawing all announcements.
+    ///
+    /// # Errors
+    ///
+    /// [`DiscoveryError::Mdns`] if the service is not running.
+    pub fn shutdown(&self) -> Result<(), DiscoveryError> {
+        drop(self.daemon.shutdown()?);
+        Ok(())
+    }
+}
+
+/// Reports SHIP nodes appearing and disappearing.
+pub struct Browser {
+    events: mdns_sd::Receiver<ServiceEvent>,
+}
+
+impl core::fmt::Debug for Browser {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Browser").finish_non_exhaustive()
+    }
+}
+
+impl Browser {
+    /// The next change; `None` once the mDNS service stopped. Announcements without a
+    /// valid SHIP TXT record are skipped (SHIP TS 7.3.2).
+    pub async fn next(&mut self) -> Option<DiscoveryEvent> {
+        loop {
+            match self.events.recv_async().await.ok()? {
+                ServiceEvent::ServiceResolved(service) => {
+                    let txt = TxtRecord::from_pairs(
+                        service
+                            .txt_properties
+                            .iter()
+                            .map(|property| (property.key(), property.val_str())),
+                    );
+                    match txt {
+                        Ok(txt) => {
+                            return Some(DiscoveryEvent::Found(DiscoveredNode {
+                                name: ServiceName(service.fullname.clone()),
+                                host: service.host.clone(),
+                                port: service.port,
+                                addresses: service
+                                    .addresses
+                                    .iter()
+                                    .map(mdns_sd::ScopedIp::to_ip_addr)
+                                    .collect(),
+                                txt,
+                            }));
+                        }
+                        Err(error) => {
+                            debug!(name = service.fullname, %error, "ignoring SHIP announcement");
+                        }
+                    }
+                }
+                ServiceEvent::ServiceRemoved(_, name) => {
+                    return Some(DiscoveryEvent::Removed(ServiceName(name)));
+                }
+                ServiceEvent::SearchStarted(_)
+                | ServiceEvent::ServiceFound(..)
+                | ServiceEvent::SearchStopped(_)
+                | _ => {}
+            }
+        }
+    }
+}

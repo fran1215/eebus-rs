@@ -1,3 +1,5 @@
+//! Conversion between plain JSON and EEBUS JSON, in both directions.
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

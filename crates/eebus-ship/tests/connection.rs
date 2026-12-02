@@ -1,7 +1,8 @@
 //! Connection state machine tests: a client and a server `Connection` talk to each
 //! other through encoded frames, with a simulated clock.
 
-use std::time::{Duration, Instant};
+use core::time::Duration;
+use std::time::Instant;
 
 use eebus_ship::connection::{
     CloseReason, CommandError, Config, Event, Output, OwnPin, Phase, PinAttempts, PinCheck,
@@ -20,18 +21,24 @@ struct Log {
 
 impl Log {
     fn closed(&self) -> Option<CloseReason> {
-        self.events.iter().find_map(|event| match event {
-            Event::Closed(reason) => Some(*reason),
-            _ => None,
+        self.events.iter().find_map(|event| {
+            if let Event::Closed(reason) = event {
+                Some(*reason)
+            } else {
+                None
+            }
         })
     }
 
     fn hellos(&self) -> Vec<&ConnectionHello> {
         self.sent
             .iter()
-            .filter_map(|message| match message {
-                ShipMessage::Control(ControlMessage::ConnectionHello(hello)) => Some(hello),
-                _ => None,
+            .filter_map(|message| {
+                if let ShipMessage::Control(ControlMessage::ConnectionHello(hello)) = message {
+                    Some(hello)
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -39,9 +46,12 @@ impl Log {
     fn pin_states(&self) -> Vec<ConnectionPinState> {
         self.sent
             .iter()
-            .filter_map(|message| match message {
-                ShipMessage::Control(ControlMessage::ConnectionPinState(state)) => Some(*state),
-                _ => None,
+            .filter_map(|message| {
+                if let ShipMessage::Control(ControlMessage::ConnectionPinState(state)) = message {
+                    Some(*state)
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -49,9 +59,12 @@ impl Log {
     fn pin_attempts(&self) -> Vec<PinAttempts> {
         self.events
             .iter()
-            .filter_map(|event| match event {
-                Event::PinAttempts(attempts) => Some(*attempts),
-                _ => None,
+            .filter_map(|event| {
+                if let Event::PinAttempts(attempts) = event {
+                    Some(*attempts)
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -143,6 +156,7 @@ fn ready(log: &Log) -> bool {
         .contains(&Event::DataExchangeReady(Restrictions::default()))
 }
 
+#[expect(clippy::unwrap_used, reason = "test helper: a failure fails the test")]
 fn pin(text: &str) -> NodePin {
     text.parse().unwrap()
 }
@@ -240,9 +254,12 @@ fn data_and_access_methods() {
         .server_log
         .events
         .iter()
-        .filter_map(|e| match e {
-            Event::Data(data) => Some(data),
-            _ => None,
+        .filter_map(|e| {
+            if let Event::Data(data) = e {
+                Some(data)
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(
@@ -320,7 +337,7 @@ fn termination_without_confirmation_times_out() {
     let deadline = client.poll_timeout().unwrap();
     assert_eq!(deadline, now + Duration::from_millis(500));
     client.handle_timeout(deadline);
-    let outputs: Vec<_> = std::iter::from_fn(|| client.poll_output()).collect();
+    let outputs: Vec<_> = core::iter::from_fn(|| client.poll_output()).collect();
     assert_eq!(
         outputs.last(),
         Some(&Output::Event(Event::Closed(CloseReason::Terminated {
@@ -505,7 +522,7 @@ fn handshake_timeout() {
     let now = Instant::now();
     let mut server = server_in_handshake(now);
     server.handle_timeout(now + Duration::from_secs(10));
-    let outputs: Vec<_> = std::iter::from_fn(|| server.poll_output()).collect();
+    let outputs: Vec<_> = core::iter::from_fn(|| server.poll_output()).collect();
     assert_eq!(
         outputs,
         vec![
@@ -649,7 +666,7 @@ fn peer_with_optional_pin_allows_restricted_data_exchange() {
     let now = Instant::now();
     let mut client = client_in_pin_verification(now);
     client.handle_frame(&pin_state(PinState::Optional, OK), now);
-    let outputs: Vec<_> = std::iter::from_fn(|| client.poll_output()).collect();
+    let outputs: Vec<_> = core::iter::from_fn(|| client.poll_output()).collect();
     assert!(
         outputs.contains(&Output::Event(Event::DataExchangeReady(Restrictions {
             local: false,
@@ -846,7 +863,7 @@ fn pin_input_is_evaluated_after_the_peer_pin_state_and_ignores_case() {
 
     server.handle_frame(&pin_state(PinState::None, None), now);
     server.handle_frame(&pin_input("12abc34d"), now);
-    let outputs: Vec<_> = std::iter::from_fn(|| server.poll_output()).collect();
+    let outputs: Vec<_> = core::iter::from_fn(|| server.poll_output()).collect();
     assert_eq!(
         outputs,
         vec![
