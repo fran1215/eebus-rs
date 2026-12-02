@@ -1,0 +1,609 @@
+//! Connection state machine tests: a client and a server `Connection` talk to each
+//! other through encoded frames, with a simulated clock.
+
+use std::time::{Duration, Instant};
+
+use eebus_ship::connection::{CloseReason, CommandError, Config, Event, Output, Phase};
+use eebus_ship::model::*;
+use eebus_ship::{Connection, PROTOCOL_ID_SPINE, Role, ShipMessage};
+use serde_json::json;
+
+/// Records what one side sent and which events it emitted.
+#[derive(Default)]
+struct Log {
+    sent: Vec<ShipMessage>,
+    events: Vec<Event>,
+}
+
+impl Log {
+    fn closed(&self) -> Option<CloseReason> {
+        self.events.iter().find_map(|event| match event {
+            Event::Closed(reason) => Some(*reason),
+            _ => None,
+        })
+    }
+
+    fn hellos(&self) -> Vec<&ConnectionHello> {
+        self.sent
+            .iter()
+            .filter_map(|message| match message {
+                ShipMessage::Control(ControlMessage::ConnectionHello(hello)) => Some(hello),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+struct Pair {
+    now: Instant,
+    client: Connection,
+    server: Connection,
+    client_log: Log,
+    server_log: Log,
+}
+
+fn config(trusted: bool) -> Config {
+    Config {
+        trusted,
+        ..Config::new("Test-Node-1")
+    }
+}
+
+impl Pair {
+    fn new(client: Config, server: Config) -> Self {
+        let now = Instant::now();
+        let mut pair = Self {
+            now,
+            client: Connection::new(Role::Client, client, now),
+            server: Connection::new(Role::Server, server, now),
+            client_log: Log::default(),
+            server_log: Log::default(),
+        };
+        pair.pump();
+        pair
+    }
+
+    fn trusted() -> Self {
+        Self::new(config(true), config(true))
+    }
+
+    /// Delivers queued messages in both directions until nothing is left.
+    fn pump(&mut self) {
+        loop {
+            let mut progress = false;
+            while let Some(output) = self.client.poll_output() {
+                progress = true;
+                match output {
+                    Output::Send(message) => {
+                        self.server.handle_frame(&message.encode(), self.now);
+                        self.client_log.sent.push(message);
+                    }
+                    Output::Event(event) => self.client_log.events.push(event),
+                }
+            }
+            while let Some(output) = self.server.poll_output() {
+                progress = true;
+                match output {
+                    Output::Send(message) => {
+                        self.client.handle_frame(&message.encode(), self.now);
+                        self.server_log.sent.push(message);
+                    }
+                    Output::Event(event) => self.server_log.events.push(event),
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+    }
+
+    /// Moves the clock forward, firing every timer that expires on the way.
+    fn advance(&mut self, duration: Duration) {
+        let end = self.now + duration;
+        while let Some(deadline) = [self.client.poll_timeout(), self.server.poll_timeout()]
+            .into_iter()
+            .flatten()
+            .min()
+            .filter(|deadline| *deadline <= end)
+        {
+            self.now = deadline;
+            self.client.handle_timeout(self.now);
+            self.server.handle_timeout(self.now);
+            self.pump();
+        }
+        self.now = end;
+    }
+}
+
+fn ready(log: &Log) -> bool {
+    log.events
+        .iter()
+        .any(|e| matches!(e, Event::DataExchangeReady { restricted: false }))
+}
+
+#[test]
+fn trusted_peers_reach_data_exchange() {
+    let pair = Pair::trusted();
+    assert_eq!(pair.client.phase(), Phase::DataExchange);
+    assert_eq!(pair.server.phase(), Phase::DataExchange);
+    assert!(ready(&pair.client_log) && ready(&pair.server_log));
+
+    // The client's messages, in order (SHIP TS 13.4.3 - 13.4.4.3).
+    let hello = |waiting| {
+        ShipMessage::Control(ControlMessage::ConnectionHello(ConnectionHello {
+            phase: ConnectionHelloPhase::Ready,
+            waiting: Some(waiting),
+            prolongation_request: None,
+        }))
+    };
+    let handshake = |handshake_type| {
+        ShipMessage::Control(ControlMessage::MessageProtocolHandshake(
+            MessageProtocolHandshake {
+                handshake_type,
+                version: ProtocolVersion { major: 1, minor: 0 },
+                formats: MessageProtocolFormats {
+                    format: vec!["JSON-UTF8".to_owned()],
+                },
+            },
+        ))
+    };
+    let pin_none = ShipMessage::Control(ControlMessage::ConnectionPinState(ConnectionPinState {
+        pin_state: PinState::None,
+        input_permission: None,
+    }));
+    assert_eq!(
+        pair.client_log.sent,
+        vec![
+            ShipMessage::CMI,
+            hello(120_000),
+            handshake(ProtocolHandshakeType::AnnounceMax),
+            handshake(ProtocolHandshakeType::Select),
+            pin_none.clone(),
+        ]
+    );
+    assert_eq!(
+        pair.server_log.sent,
+        vec![
+            ShipMessage::CMI,
+            hello(120_000),
+            handshake(ProtocolHandshakeType::Select),
+            pin_none,
+        ]
+    );
+    assert_eq!(pair.client.poll_timeout(), None, "no timer left running");
+}
+
+#[test]
+fn data_and_access_methods() {
+    let mut pair = Pair::trusted();
+    let payload = json!({"datagram": [{"header": []}, {"payload": []}]});
+    pair.client
+        .send_data(PROTOCOL_ID_SPINE, payload.clone())
+        .unwrap();
+    pair.client
+        .send_data("unknown-protocol", json!({}))
+        .unwrap();
+    pair.server.request_access_methods().unwrap();
+    pair.pump();
+
+    let received: Vec<_> = pair
+        .server_log
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Data(data) => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        received.len(),
+        1,
+        "data with an unknown protocolId is skipped"
+    );
+    assert_eq!(received[0].header.protocol_id, PROTOCOL_ID_SPINE);
+    assert_eq!(received[0].payload, payload);
+
+    assert!(
+        pair.server_log
+            .events
+            .contains(&Event::AccessMethods(AccessMethods {
+                id: "Test-Node-1".to_owned(),
+                dns_sd_mdns: Some(DnsSdMdns {}),
+                dns: None,
+            }))
+    );
+}
+
+#[test]
+fn regular_termination() {
+    let mut pair = Pair::trusted();
+    pair.client
+        .close(ConnectionCloseReason::RemovedConnection, pair.now);
+    pair.pump();
+
+    assert_eq!(
+        pair.client_log.sent.last(),
+        Some(&ShipMessage::End(ConnectionClose {
+            phase: ConnectionClosePhase::Announce,
+            max_time: Some(500),
+            reason: Some(ConnectionCloseReason::RemovedConnection),
+        }))
+    );
+    assert_eq!(
+        pair.server_log.sent.last(),
+        Some(&ShipMessage::End(ConnectionClose {
+            phase: ConnectionClosePhase::Confirm,
+            max_time: None,
+            reason: None,
+        }))
+    );
+    let reason = ConnectionCloseReason::RemovedConnection;
+    assert_eq!(
+        pair.client_log.closed(),
+        Some(CloseReason::Terminated {
+            reason,
+            local: true
+        })
+    );
+    assert_eq!(
+        pair.server_log.closed(),
+        Some(CloseReason::Terminated {
+            reason,
+            local: false
+        })
+    );
+    assert_eq!(
+        pair.client.send_data(PROTOCOL_ID_SPINE, json!({})),
+        Err(CommandError::NotReady)
+    );
+}
+
+#[test]
+fn termination_without_confirmation_times_out() {
+    let mut pair = Pair::trusted();
+    let now = pair.now;
+    let client = &mut pair.client;
+
+    // The announcement is never delivered, so no confirmation comes back.
+    client.close(ConnectionCloseReason::Unspecific, now);
+    assert_eq!(client.phase(), Phase::Closing);
+    let deadline = client.poll_timeout().unwrap();
+    assert_eq!(deadline, now + Duration::from_millis(500));
+    client.handle_timeout(deadline);
+    let outputs: Vec<_> = std::iter::from_fn(|| client.poll_output()).collect();
+    assert_eq!(
+        outputs.last(),
+        Some(&Output::Event(Event::Closed(CloseReason::Terminated {
+            reason: ConnectionCloseReason::Unspecific,
+            local: true
+        })))
+    );
+}
+
+#[test]
+fn simultaneous_termination_keeps_the_more_important_reason() {
+    let mut pair = Pair::trusted();
+    pair.client
+        .close(ConnectionCloseReason::Unspecific, pair.now);
+    pair.server
+        .close(ConnectionCloseReason::RemovedConnection, pair.now);
+    pair.pump();
+    let removed = CloseReason::Terminated {
+        reason: ConnectionCloseReason::RemovedConnection,
+        local: true,
+    };
+    assert_eq!(pair.client_log.closed(), Some(removed));
+    assert_eq!(pair.server_log.closed(), Some(removed));
+}
+
+#[test]
+fn pending_peer_requests_prolongation_until_trusted() {
+    // The server does not trust the client yet (e.g. waiting for the user).
+    let mut pair = Pair::new(config(true), config(false));
+    assert_eq!(pair.server.phase(), Phase::Hello);
+    assert_eq!(
+        pair.server_log.hellos()[0],
+        &ConnectionHello {
+            phase: ConnectionHelloPhase::Pending,
+            waiting: Some(120_000),
+            prolongation_request: None,
+        }
+    );
+
+    // The client granted 120 s; 15 s before that runs out the server asks for more.
+    pair.advance(Duration::from_secs(105));
+    assert_eq!(
+        pair.server_log.hellos().last().unwrap(),
+        &&ConnectionHello {
+            phase: ConnectionHelloPhase::Pending,
+            waiting: None,
+            prolongation_request: Some(true),
+        }
+    );
+    // The client extends its timer by T_hello_inc and reports the new remaining time.
+    assert_eq!(
+        pair.client_log.hellos().last().unwrap().waiting,
+        Some(135_000)
+    );
+
+    // Much later (after more prolongations) the user accepts the client.
+    pair.advance(Duration::from_secs(400));
+    assert_eq!(pair.client.phase(), Phase::Hello);
+    pair.server.trust(pair.now);
+    pair.pump();
+    assert!(ready(&pair.client_log) && ready(&pair.server_log));
+}
+
+#[test]
+fn hello_times_out_when_prolongations_are_exhausted() {
+    let client = Config {
+        max_prolongations: Some(2),
+        ..config(true)
+    };
+    let mut pair = Pair::new(client, config(false));
+    pair.advance(Duration::from_secs(600));
+
+    assert_eq!(pair.client_log.closed(), Some(CloseReason::HelloTimeout));
+    assert_eq!(
+        pair.client_log.hellos().last().unwrap().phase,
+        ConnectionHelloPhase::Aborted
+    );
+    assert_eq!(
+        pair.server_log.closed(),
+        Some(CloseReason::HelloAbortedByPeer)
+    );
+    // 120 s initial + 2 × 120 s granted.
+    let requests = pair
+        .server_log
+        .hellos()
+        .iter()
+        .filter(|h| h.prolongation_request == Some(true))
+        .count();
+    assert_eq!(requests, 3, "the third request is refused");
+}
+
+#[test]
+fn rejecting_a_pending_peer_aborts_hello() {
+    let mut pair = Pair::new(config(true), config(false));
+    pair.server
+        .close(ConnectionCloseReason::Unspecific, pair.now);
+    pair.pump();
+    assert_eq!(pair.server_log.closed(), Some(CloseReason::LocalAbort));
+    assert_eq!(
+        pair.client_log.closed(),
+        Some(CloseReason::HelloAbortedByPeer)
+    );
+}
+
+#[test]
+fn cmi_timeout_and_failure() {
+    let now = Instant::now();
+    let mut server = Connection::new(Role::Server, config(true), now);
+    assert_eq!(
+        server.poll_output(),
+        None,
+        "the server waits for the client"
+    );
+    server.handle_timeout(now + Duration::from_secs(30));
+    assert_eq!(
+        server.poll_output(),
+        Some(Output::Event(Event::Closed(CloseReason::CmiTimeout)))
+    );
+
+    // A server that receives something other than CMI answers with CMI and closes.
+    let mut server = Connection::new(Role::Server, config(true), now);
+    server.handle_frame(&[1, b'{', b'}'], now);
+    assert_eq!(server.poll_output(), Some(Output::Send(ShipMessage::CMI)));
+    assert_eq!(
+        server.poll_output(),
+        Some(Output::Event(Event::Closed(CloseReason::CmiFailed)))
+    );
+}
+
+/// Feeds a fresh server through CMI and Hello, so the next frame is the client's
+/// protocol handshake proposal.
+fn server_in_handshake(now: Instant) -> Connection {
+    let mut server = Connection::new(Role::Server, config(true), now);
+    server.handle_frame(&ShipMessage::CMI.encode(), now);
+    let hello = ShipMessage::Control(ControlMessage::ConnectionHello(ConnectionHello {
+        phase: ConnectionHelloPhase::Ready,
+        waiting: Some(60_000),
+        prolongation_request: None,
+    }));
+    server.handle_frame(&hello.encode(), now);
+    while server.poll_output().is_some() {}
+    assert_eq!(server.phase(), Phase::ProtocolHandshake);
+    server
+}
+
+#[test]
+fn handshake_without_common_format_fails() {
+    let now = Instant::now();
+    let mut server = server_in_handshake(now);
+    let proposal = ShipMessage::Control(ControlMessage::MessageProtocolHandshake(
+        MessageProtocolHandshake {
+            handshake_type: ProtocolHandshakeType::AnnounceMax,
+            version: ProtocolVersion { major: 1, minor: 0 },
+            formats: MessageProtocolFormats {
+                format: vec!["JSON-UTF16".to_owned()],
+            },
+        },
+    ));
+    server.handle_frame(&proposal.encode(), now);
+    assert_eq!(
+        server.poll_output().map(|o| match o {
+            Output::Send(m) => m.encode(),
+            Output::Event(e) => panic!("unexpected {e:?}"),
+        }),
+        Some(b"\x01{\"messageProtocolHandshakeError\":[{\"error\":3}]}".to_vec())
+    );
+    assert_eq!(
+        server.poll_output(),
+        Some(Output::Event(Event::Closed(CloseReason::HandshakeFailed {
+            error: HandshakeErrorCode::SelectionMismatch,
+            local: true
+        })))
+    );
+}
+
+#[test]
+fn handshake_timeout() {
+    let now = Instant::now();
+    let mut server = server_in_handshake(now);
+    server.handle_timeout(now + Duration::from_secs(10));
+    let outputs: Vec<_> = std::iter::from_fn(|| server.poll_output()).collect();
+    assert_eq!(
+        outputs,
+        vec![
+            Output::Send(ShipMessage::Control(
+                ControlMessage::MessageProtocolHandshakeError(MessageProtocolHandshakeError {
+                    error: HandshakeErrorCode::Timeout
+                })
+            )),
+            Output::Event(Event::Closed(CloseReason::HandshakeFailed {
+                error: HandshakeErrorCode::Timeout,
+                local: true
+            })),
+        ]
+    );
+}
+
+/// Runs a client against a scripted server up to PIN verification.
+fn client_in_pin_verification(now: Instant) -> Connection {
+    let mut client = Connection::new(Role::Client, config(true), now);
+    client.handle_frame(&ShipMessage::CMI.encode(), now);
+    client.handle_frame(
+        &ShipMessage::Control(ControlMessage::ConnectionHello(ConnectionHello {
+            phase: ConnectionHelloPhase::Ready,
+            waiting: Some(60_000),
+            prolongation_request: None,
+        }))
+        .encode(),
+        now,
+    );
+    client.handle_frame(
+        &ShipMessage::Control(ControlMessage::MessageProtocolHandshake(
+            MessageProtocolHandshake {
+                handshake_type: ProtocolHandshakeType::Select,
+                version: ProtocolVersion { major: 1, minor: 0 },
+                formats: MessageProtocolFormats {
+                    format: vec!["JSON-UTF8".to_owned()],
+                },
+            },
+        ))
+        .encode(),
+        now,
+    );
+    while client.poll_output().is_some() {}
+    assert_eq!(client.phase(), Phase::PinVerification);
+    client
+}
+
+fn pin_state(pin_state: PinState, input_permission: Option<PinInputPermission>) -> Vec<u8> {
+    ShipMessage::Control(ControlMessage::ConnectionPinState(ConnectionPinState {
+        pin_state,
+        input_permission,
+    }))
+    .encode()
+}
+
+#[test]
+fn peer_requires_pin() {
+    let now = Instant::now();
+    let mut client = client_in_pin_verification(now);
+    let required = ConnectionPinState {
+        pin_state: PinState::Required,
+        input_permission: Some(PinInputPermission::Ok),
+    };
+    client.handle_frame(
+        &pin_state(required.pin_state, required.input_permission),
+        now,
+    );
+    assert_eq!(
+        client.poll_output(),
+        Some(Output::Event(Event::PeerPinState(required)))
+    );
+    assert_eq!(client.phase(), Phase::PinVerification);
+    assert_eq!(
+        client.send_data(PROTOCOL_ID_SPINE, json!({})),
+        Err(CommandError::NotReady)
+    );
+
+    assert_eq!(client.send_pin("12ab", now), Err(CommandError::InvalidPin));
+    client.send_pin("12ABC34D", now).unwrap();
+    assert_eq!(
+        client.poll_output(),
+        Some(Output::Send(ShipMessage::Control(
+            ControlMessage::ConnectionPinInput(ConnectionPinInput {
+                pin: "12ABC34D".to_owned()
+            })
+        )))
+    );
+
+    // Wrong PIN, then the right one.
+    client.handle_frame(
+        &ShipMessage::Control(ControlMessage::ConnectionPinError(ConnectionPinError {
+            error: PinErrorCode::WrongPin,
+        }))
+        .encode(),
+        now,
+    );
+    assert_eq!(
+        client.poll_output(),
+        Some(Output::Event(Event::PinRejected))
+    );
+    client.send_pin("12abc34e", now).unwrap();
+    client.poll_output();
+    client.handle_frame(&pin_state(PinState::PinOk, None), now);
+    assert_eq!(
+        client.poll_output(),
+        Some(Output::Event(Event::DataExchangeReady {
+            restricted: false
+        }))
+    );
+    assert_eq!(client.phase(), Phase::DataExchange);
+}
+
+#[test]
+fn peer_with_optional_pin_allows_restricted_data_exchange() {
+    let now = Instant::now();
+    let mut client = client_in_pin_verification(now);
+    client.handle_frame(
+        &pin_state(PinState::Optional, Some(PinInputPermission::Ok)),
+        now,
+    );
+    let outputs: Vec<_> = std::iter::from_fn(|| client.poll_output()).collect();
+    assert!(outputs.contains(&Output::Event(Event::DataExchangeReady {
+        restricted: true
+    })));
+    assert_eq!(client.phase(), Phase::DataExchange);
+}
+
+#[test]
+fn invalid_peer_pin_state_and_timeout() {
+    let now = Instant::now();
+    // "required" without inputPermission violates SHIP TS 13.4.4.3.5.1.
+    let mut client = client_in_pin_verification(now);
+    client.handle_frame(&pin_state(PinState::Required, None), now);
+    assert_eq!(
+        client.poll_output(),
+        Some(Output::Event(Event::Closed(CloseReason::PinProtocolError)))
+    );
+
+    // No PIN state within 10 s.
+    let mut client = client_in_pin_verification(now);
+    client.handle_timeout(now + Duration::from_secs(10));
+    assert_eq!(
+        client.poll_output(),
+        Some(Output::Event(Event::Closed(CloseReason::PinTimeout)))
+    );
+}
+
+#[test]
+fn transport_closed() {
+    let mut pair = Pair::trusted();
+    pair.server.handle_transport_closed();
+    pair.pump();
+    assert_eq!(pair.server_log.closed(), Some(CloseReason::TransportClosed));
+    assert_eq!(pair.server.phase(), Phase::Closed);
+}

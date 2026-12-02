@@ -1,0 +1,557 @@
+//! The SHIP connection state machine (SHIP TS 13.4), without I/O.
+//!
+//! A [`Connection`] covers one SHIP connection from Connection Mode Initialisation
+//! (CMI) through Hello, Protocol handshake and PIN verification to data exchange and
+//! termination. It is driven entirely by its caller:
+//!
+//! - **Inputs:** received WebSocket binary frames ([`Connection::handle_frame`]),
+//!   timer expiry ([`Connection::handle_timeout`]), the end of the underlying
+//!   connection ([`Connection::handle_transport_closed`]) and application commands
+//!   ([`Connection::trust`], [`Connection::send_data`], [`Connection::close`], ...).
+//!   Every input takes the current time.
+//! - **Outputs:** an ordered queue of messages to send and events
+//!   ([`Connection::poll_output`]), and the next deadline at which
+//!   [`Connection::handle_timeout`] must be called ([`Connection::poll_timeout`]).
+//!
+//! After every input, drain [`Connection::poll_output`]: send each
+//! [`Output::Send`] as a WebSocket binary frame (`message.encode()`), and once
+//! [`Event::Closed`] appears, close the WebSocket after sending what came before it.
+//!
+//! This node has no PIN of its own (its PIN state is `none`). PINs required by the
+//! peer are supported through [`Event::PeerPinState`] and [`Connection::send_pin`].
+
+mod handshake;
+mod hello;
+mod pin;
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use crate::message::{CMI_HEAD_CONNECTION_DATA_PREPARATION, DecodeError, MessageType, ShipMessage};
+use crate::model::{
+    AccessMethods, ConnectionClose, ConnectionClosePhase, ConnectionCloseReason,
+    ConnectionPinState, ControlMessage, Data, DataHeader, HandshakeErrorCode,
+    MessageProtocolHandshake,
+};
+
+/// Role of this node on a connection: the client opened the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    Client,
+    Server,
+}
+
+/// Connection parameters. Durations outside the ranges permitted by SHIP TS
+/// (Table 1) are clamped into them.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Whether the peer is trusted from the start. If not, the Hello state stays
+    /// "pending" (asking the peer for more time as needed) until [`Connection::trust`]
+    /// or [`Connection::close`] is called.
+    pub trusted: bool,
+    /// `CmiTimeout`: 10-30 s, default 30 s.
+    pub cmi_timeout: Duration,
+    /// `T_hello_init`, also used as `T_hello_inc`: 60-240 s, default 120 s.
+    pub hello_timeout: Duration,
+    /// Number of Hello prolongation requests from the peer to grant. At least 2;
+    /// `None` (default) grants all of them.
+    pub max_prolongations: Option<u32>,
+    /// `maxTime` announced when closing the connection, default 500 ms.
+    pub close_timeout: Duration,
+    /// Sent when the peer requests our access methods.
+    pub access_methods: AccessMethods,
+    /// `protocolId`s of received `data` messages passed to the application; others
+    /// are skipped (SHIP TS 13.4.5.2.4). Default: SPINE (`ee1.0`).
+    pub protocol_ids: Vec<String>,
+}
+
+impl Config {
+    /// Default configuration for a node with the given SHIP ID that announces itself
+    /// via mDNS.
+    pub fn new(ship_id: impl Into<String>) -> Self {
+        Self {
+            trusted: false,
+            cmi_timeout: Duration::from_secs(30),
+            hello_timeout: Duration::from_secs(120),
+            max_prolongations: None,
+            close_timeout: Duration::from_millis(500),
+            access_methods: AccessMethods {
+                id: ship_id.into(),
+                dns_sd_mdns: Some(Default::default()),
+                dns: None,
+            },
+            protocol_ids: vec![crate::PROTOCOL_ID_SPINE.to_owned()],
+        }
+    }
+
+    fn clamped(mut self) -> Self {
+        self.cmi_timeout = self
+            .cmi_timeout
+            .clamp(Duration::from_secs(10), Duration::from_secs(30));
+        self.hello_timeout = self
+            .hello_timeout
+            .clamp(Duration::from_secs(60), Duration::from_secs(240));
+        self.max_prolongations = self.max_prolongations.map(|max| max.max(2));
+        self
+    }
+}
+
+/// Something the caller has to act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Output {
+    /// Send this message as one WebSocket binary frame.
+    Send(ShipMessage),
+    /// Notification for the application.
+    Event(Event),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Data exchange is possible, or its restriction changed. `restricted` means the
+    /// peer limits the data it exchanges until it receives its PIN.
+    DataExchangeReady { restricted: bool },
+    /// The peer's PIN requirement. If it is `Required` or `Optional`, the application
+    /// may call [`Connection::send_pin`]; with `Required`, data exchange only starts
+    /// after a valid PIN (or the application closes the connection).
+    PeerPinState(ConnectionPinState),
+    /// The peer rejected the PIN sent with [`Connection::send_pin`].
+    PinRejected,
+    /// Received application data.
+    Data(Data),
+    /// The peer's access methods, received after [`Connection::request_access_methods`].
+    /// SHIP TS 13.4.6.2.1: store them persistently to be able to reconnect.
+    AccessMethods(AccessMethods),
+    /// The connection is over: close the underlying connection after sending the
+    /// messages queued before this event. Nothing else is output afterwards.
+    Closed(CloseReason),
+}
+
+/// Why a connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    /// No valid CMI message arrived within `CmiTimeout`.
+    CmiTimeout,
+    /// The peer sent something other than a valid CMI message.
+    CmiFailed,
+    /// The peer aborted the Hello state (e.g. it does not trust this node).
+    HelloAbortedByPeer,
+    /// The Hello state timed out (no "ready" from the peer in time).
+    HelloTimeout,
+    /// The peer violated the Hello process.
+    HelloProtocolError,
+    /// The protocol handshake failed; `local` if this node detected the error.
+    HandshakeFailed {
+        error: HandshakeErrorCode,
+        local: bool,
+    },
+    /// The peer's PIN state did not arrive in time.
+    PinTimeout,
+    /// The peer sent an invalid PIN state.
+    PinProtocolError,
+    /// Regular termination; `local` if this node initiated it.
+    Terminated {
+        reason: ConnectionCloseReason,
+        local: bool,
+    },
+    /// The application closed the connection before data exchange started.
+    LocalAbort,
+    /// The underlying connection was closed.
+    TransportClosed,
+}
+
+/// Coarse connection state, for diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Phase {
+    Cmi,
+    Hello,
+    ProtocolHandshake,
+    PinVerification,
+    DataExchange,
+    /// This node announced the termination and waits for the confirmation.
+    Closing,
+    Closed,
+}
+
+/// Error of an application command.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CommandError {
+    #[error("data exchange is not enabled")]
+    NotReady,
+    #[error("the peer does not expect a PIN")]
+    PinNotExpected,
+    #[error("a PIN must be 8 to 16 hexadecimal digits")]
+    InvalidPin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum State {
+    CmiClientWait,
+    CmiServerWait,
+    Hello,
+    HandshakeListenProposal,
+    HandshakeListenConfirm(MessageProtocolHandshake),
+    HandshakeListenChoice,
+    PinVerification,
+    DataExchange,
+    Closing(ConnectionCloseReason),
+    Closed,
+}
+
+/// Deadlines of the active timers.
+#[derive(Debug, Default)]
+struct Timers {
+    cmi: Option<Instant>,
+    wait_for_ready: Option<Instant>,
+    send_prolongation: Option<Instant>,
+    prolongation_reply: Option<Instant>,
+    handshake: Option<Instant>,
+    pin: Option<Instant>,
+    close: Option<Instant>,
+}
+
+impl Timers {
+    fn next(&self) -> Option<Instant> {
+        [
+            self.cmi,
+            self.wait_for_ready,
+            self.send_prolongation,
+            self.prolongation_reply,
+            self.handshake,
+            self.pin,
+            self.close,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}
+
+/// Takes the deadline if it has passed.
+fn expired(timer: &mut Option<Instant>, now: Instant) -> bool {
+    if timer.is_some_and(|deadline| deadline <= now) {
+        *timer = None;
+        true
+    } else {
+        false
+    }
+}
+
+/// Milliseconds for `waiting` / `maxTime` elements.
+fn millis(duration: Duration) -> u32 {
+    u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
+}
+
+/// One SHIP connection. See the [module documentation](self).
+#[derive(Debug)]
+pub struct Connection {
+    role: Role,
+    config: Config,
+    state: State,
+    timers: Timers,
+    outputs: VecDeque<Output>,
+    hello: hello::Hello,
+    pin: pin::Pin,
+}
+
+impl Connection {
+    /// Starts a connection right after the WebSocket was opened. A client sends its
+    /// CMI message immediately.
+    pub fn new(role: Role, config: Config, now: Instant) -> Self {
+        let config = config.clamped();
+        let mut connection = Self {
+            role,
+            hello: hello::Hello::new(config.trusted),
+            pin: pin::Pin::default(),
+            timers: Timers {
+                cmi: Some(now + config.cmi_timeout),
+                ..Timers::default()
+            },
+            outputs: VecDeque::new(),
+            state: match role {
+                Role::Client => State::CmiClientWait,
+                Role::Server => State::CmiServerWait,
+            },
+            config,
+        };
+        if role == Role::Client {
+            connection.send(ShipMessage::CMI);
+        }
+        connection
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    pub fn phase(&self) -> Phase {
+        match self.state {
+            State::CmiClientWait | State::CmiServerWait => Phase::Cmi,
+            State::Hello => Phase::Hello,
+            State::HandshakeListenProposal
+            | State::HandshakeListenConfirm(_)
+            | State::HandshakeListenChoice => Phase::ProtocolHandshake,
+            State::PinVerification => Phase::PinVerification,
+            State::DataExchange => Phase::DataExchange,
+            State::Closing(_) => Phase::Closing,
+            State::Closed => Phase::Closed,
+        }
+    }
+
+    /// Next queued output, in the order it must be processed.
+    pub fn poll_output(&mut self) -> Option<Output> {
+        self.outputs.pop_front()
+    }
+
+    /// When [`Connection::handle_timeout`] must be called next, if at all.
+    pub fn poll_timeout(&self) -> Option<Instant> {
+        self.timers.next()
+    }
+
+    /// Processes one received WebSocket binary frame.
+    pub fn handle_frame(&mut self, frame: &[u8], now: Instant) {
+        match self.state {
+            State::Closed => {}
+            State::CmiClientWait | State::CmiServerWait => self.handle_cmi(frame, now),
+            _ => match ShipMessage::decode(frame) {
+                Ok(message) => self.handle_message(message, now),
+                // SHIP TS 13.4.2: unknown message types are silently discarded.
+                Err(DecodeError::ReservedType(_)) => {}
+                Err(_) => self.handle_invalid_message(),
+            },
+        }
+    }
+
+    /// Processes expired timers.
+    pub fn handle_timeout(&mut self, now: Instant) {
+        if expired(&mut self.timers.cmi, now) {
+            self.finish(CloseReason::CmiTimeout);
+        }
+        self.hello_timeouts(now);
+        if expired(&mut self.timers.handshake, now) {
+            self.handshake_abort(HandshakeErrorCode::Timeout);
+        }
+        if expired(&mut self.timers.pin, now) {
+            self.finish(CloseReason::PinTimeout);
+        }
+        if expired(&mut self.timers.close, now) {
+            if let State::Closing(reason) = self.state {
+                self.finish(CloseReason::Terminated {
+                    reason,
+                    local: true,
+                });
+            }
+        }
+    }
+
+    /// The underlying connection was closed.
+    pub fn handle_transport_closed(&mut self) {
+        if self.state != State::Closed {
+            self.finish(CloseReason::TransportClosed);
+        }
+    }
+
+    /// The peer is now trusted (e.g. the user verified its SKI). Has no effect once
+    /// the Hello state is over.
+    pub fn trust(&mut self, now: Instant) {
+        self.hello_trust(now);
+    }
+
+    /// Ends the connection. During data exchange this is the regular termination
+    /// with `reason`; before that, the connection is aborted (a peer that is waiting
+    /// for trust in the Hello state is told so).
+    pub fn close(&mut self, reason: ConnectionCloseReason, now: Instant) {
+        match self.state {
+            State::Closed | State::Closing(_) => {}
+            State::DataExchange => {
+                self.send(ShipMessage::End(ConnectionClose {
+                    phase: ConnectionClosePhase::Announce,
+                    max_time: Some(millis(self.config.close_timeout)),
+                    reason: Some(reason),
+                }));
+                self.timers.close = Some(now + self.config.close_timeout);
+                self.state = State::Closing(reason);
+            }
+            State::Hello => self.hello_abort(CloseReason::LocalAbort),
+            _ => self.finish(CloseReason::LocalAbort),
+        }
+    }
+
+    /// Sends application data, e.g. a SPINE datagram with
+    /// [`PROTOCOL_ID_SPINE`](crate::PROTOCOL_ID_SPINE).
+    pub fn send_data(
+        &mut self,
+        protocol_id: impl Into<String>,
+        payload: serde_json::Value,
+    ) -> Result<(), CommandError> {
+        if self.state != State::DataExchange {
+            return Err(CommandError::NotReady);
+        }
+        self.send(ShipMessage::Data(Data {
+            header: DataHeader {
+                protocol_id: protocol_id.into(),
+            },
+            payload,
+            extension: None,
+        }));
+        Ok(())
+    }
+
+    /// Asks the peer for its access methods; the answer arrives as
+    /// [`Event::AccessMethods`].
+    pub fn request_access_methods(&mut self) -> Result<(), CommandError> {
+        if !matches!(self.state, State::DataExchange) {
+            return Err(CommandError::NotReady);
+        }
+        self.send(ShipMessage::Control(ControlMessage::AccessMethodsRequest(
+            Default::default(),
+        )));
+        Ok(())
+    }
+
+    /// Sends the PIN the peer asked for (see [`Event::PeerPinState`]).
+    pub fn send_pin(&mut self, pin: &str, now: Instant) -> Result<(), CommandError> {
+        self.pin_send(pin, now)
+    }
+
+    fn send(&mut self, message: ShipMessage) {
+        self.outputs.push_back(Output::Send(message));
+    }
+
+    fn emit(&mut self, event: Event) {
+        self.outputs.push_back(Output::Event(event));
+    }
+
+    /// Ends the connection: no timers, no further processing.
+    fn finish(&mut self, reason: CloseReason) {
+        if self.state != State::Closed {
+            self.state = State::Closed;
+            self.timers = Timers::default();
+            self.emit(Event::Closed(reason));
+        }
+    }
+
+    /// SHIP TS 13.4.3. Only the first two octets are evaluated.
+    fn handle_cmi(&mut self, frame: &[u8], now: Instant) {
+        let valid = frame.first() == Some(&(MessageType::Init as u8))
+            && frame.get(1) == Some(&CMI_HEAD_CONNECTION_DATA_PREPARATION);
+        self.timers.cmi = None;
+        if self.state == State::CmiServerWait {
+            // The server answers with CMI in any case.
+            self.send(ShipMessage::CMI);
+        }
+        if valid {
+            self.enter_hello(now);
+        } else {
+            self.finish(CloseReason::CmiFailed);
+        }
+    }
+
+    fn handle_message(&mut self, message: ShipMessage, now: Instant) {
+        match &self.state {
+            State::Closed | State::CmiClientWait | State::CmiServerWait => {}
+            State::Hello => self.hello_handle(message, now),
+            State::HandshakeListenProposal
+            | State::HandshakeListenConfirm(_)
+            | State::HandshakeListenChoice => self.handshake_handle(message, now),
+            State::PinVerification => self.pin_handle(message),
+            State::DataExchange | State::Closing(_) => self.data_exchange_handle(message),
+        }
+    }
+
+    /// A frame of a known type that could not be decoded.
+    fn handle_invalid_message(&mut self) {
+        match self.state {
+            State::Hello => self.hello_abort(CloseReason::HelloProtocolError),
+            State::HandshakeListenProposal
+            | State::HandshakeListenConfirm(_)
+            | State::HandshakeListenChoice => {
+                self.handshake_abort(HandshakeErrorCode::UnexpectedMessage);
+            }
+            // Later states: the content may come from a newer specification version,
+            // so it is skipped rather than treated as an error.
+            _ => {}
+        }
+    }
+
+    fn data_exchange_handle(&mut self, message: ShipMessage) {
+        match message {
+            ShipMessage::Data(data) => {
+                if self.config.protocol_ids.contains(&data.header.protocol_id) {
+                    self.emit(Event::Data(data));
+                }
+            }
+            ShipMessage::Control(ControlMessage::AccessMethodsRequest(_)) => {
+                let access_methods = self.config.access_methods.clone();
+                self.send(ShipMessage::Control(ControlMessage::AccessMethods(
+                    access_methods,
+                )));
+            }
+            ShipMessage::Control(ControlMessage::AccessMethods(access_methods)) => {
+                self.emit(Event::AccessMethods(access_methods));
+            }
+            ShipMessage::Control(
+                message @ (ControlMessage::ConnectionPinState(_)
+                | ControlMessage::ConnectionPinError(_)
+                | ControlMessage::ConnectionPinInput(_)),
+            ) => self.pin_control(message),
+            ShipMessage::End(close) => self.close_received(close),
+            // Messages of earlier states are not expected here and are ignored.
+            ShipMessage::Control(_) | ShipMessage::Init { .. } => {}
+        }
+    }
+
+    /// SHIP TS 13.4.7.1.2.
+    fn close_received(&mut self, close: ConnectionClose) {
+        let peer_reason = close.reason.unwrap_or(ConnectionCloseReason::Unspecific);
+        match (close.phase, &self.state) {
+            // Simultaneous termination: the more important reason wins.
+            (ConnectionClosePhase::Announce, State::Closing(own)) => {
+                let reason = if *own == ConnectionCloseReason::RemovedConnection {
+                    *own
+                } else {
+                    peer_reason
+                };
+                self.send_close_confirm();
+                self.finish(CloseReason::Terminated {
+                    reason,
+                    local: true,
+                });
+            }
+            (ConnectionClosePhase::Announce, _) => {
+                self.send_close_confirm();
+                self.finish(CloseReason::Terminated {
+                    reason: peer_reason,
+                    local: false,
+                });
+            }
+            (ConnectionClosePhase::Confirm, State::Closing(reason)) => {
+                let reason = *reason;
+                self.finish(CloseReason::Terminated {
+                    reason,
+                    local: true,
+                });
+            }
+            // A confirmation nobody asked for: the peer is closing anyway.
+            (ConnectionClosePhase::Confirm, _) => self.finish(CloseReason::Terminated {
+                reason: peer_reason,
+                local: false,
+            }),
+        }
+    }
+
+    fn send_close_confirm(&mut self) {
+        self.send(ShipMessage::End(ConnectionClose {
+            phase: ConnectionClosePhase::Confirm,
+            max_time: None,
+            reason: None,
+        }));
+    }
+
+    /// The node's own PIN state: this implementation has no PIN.
+    fn own_pin_state() -> ConnectionPinState {
+        ConnectionPinState {
+            pin_state: crate::model::PinState::None,
+            input_permission: None,
+        }
+    }
+}

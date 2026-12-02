@@ -1,6 +1,26 @@
-[package]
-name = "eebus-rs"
+[workspace]
+resolver = "3"
+members = ["crates/*", "tools/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+repository = "https://github.com/fran1215/eebus-rs"
 
-[dependencies]
+[workspace.dependencies]
+eebus-json = { path = "crates/eebus-json" }
+eebus-ship = { path = "crates/eebus-ship" }
+eebus-spine-model = { path = "crates/eebus-spine-model" }
+
+serde = { version = "1", features = ["derive"] }
+# `preserve_order`: XSD sequences are ordered, so object members must keep declaration order.
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

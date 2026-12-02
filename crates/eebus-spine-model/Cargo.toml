@@ -1,0 +1,17 @@
+[package]
+name = "eebus-spine-model"
+description = "EEBUS SPINE data model types, generated from the SPINE XSDs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+eebus-json.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
