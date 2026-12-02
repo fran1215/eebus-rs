@@ -184,3 +184,35 @@ async fn clients_without_certificate_are_rejected() {
     );
     assert!(matches!(server.await.unwrap(), Err(TransportError::Tls(_))));
 }
+
+#[tokio::test]
+async fn outgoing_tls_sessions_are_resumed() {
+    let (a, b) = (Node::new().await, Node::new().await);
+    let connector = ShipConnector::new(&a.identity).unwrap();
+    for resumed in [false, true] {
+        let (client, server) = tokio::join!(
+            connector.connect(b.address(), "localhost", "/ship/"),
+            async { b.listener.accept().await.unwrap().handshake().await }
+        );
+        let (client, server) = (client.unwrap(), server.unwrap());
+        assert_eq!(client.session_reused(), resumed);
+        assert_eq!(server.session_reused(), resumed);
+        // A resumed session still proves who the peers are.
+        assert_eq!(client.peer_ski(), b.identity.ski());
+        assert_eq!(server.peer_ski(), a.identity.ski());
+
+        // Only sessions of properly closed connections can be resumed (RFC 5246,
+        // 7.2.1), so end this one the regular way.
+        let mut client = client.start(config(true));
+        let mut server = server.start(config(true));
+        next(&mut client).await;
+        next(&mut server).await;
+        client
+            .sender()
+            .close(ConnectionCloseReason::Unspecific)
+            .await
+            .unwrap();
+        while client.next_event().await.is_some() {}
+        while server.next_event().await.is_some() {}
+    }
+}

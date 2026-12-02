@@ -13,6 +13,7 @@
 //!   caller with received frames, timer events and the current time.
 //!
 //! Sockets, TLS and mDNS belong to a transport crate.
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 
@@ -21,6 +22,7 @@ pub mod discovery;
 pub mod message;
 pub mod model;
 mod node_pin;
+pub mod peers;
 mod ski;
 
 pub use connection::{Connection, Role};

@@ -3,11 +3,14 @@
 use core::net::IpAddr;
 
 use eebus_ship::discovery::{TxtError, TxtRecord};
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{DaemonEvent, ServiceDaemon, ServiceEvent, ServiceInfo};
 use tracing::debug;
 
 /// The SHIP service type in the mDNS domain.
 pub const SERVICE_DOMAIN: &str = "_ship._tcp.local.";
+
+/// TTL of the announced records in seconds (SHIP TS 7).
+const RECORD_TTL: u32 = 120;
 
 /// Error of the mDNS service.
 #[derive(Debug, thiserror::Error)]
@@ -109,7 +112,7 @@ impl Discovery {
     pub fn announce(&self, announcement: &Announcement) -> Result<ServiceName, DiscoveryError> {
         let pairs = announcement.txt.to_pairs()?;
         let host = format!("{}.local.", announcement.host.trim_end_matches(".local."));
-        let service = ServiceInfo::new(
+        let mut service = ServiceInfo::new(
             SERVICE_DOMAIN,
             &announcement.instance,
             &host,
@@ -118,6 +121,9 @@ impl Discovery {
             pairs.as_slice(),
         )?
         .enable_addr_auto();
+        // SHIP TS 7: DNS-SD records SHOULD have a TTL of 2 minutes.
+        service.set_host_ttl(RECORD_TTL)?;
+        service.set_other_ttl(RECORD_TTL)?;
         let name = ServiceName(service.get_fullname().to_owned());
         self.daemon.register(service)?;
         Ok(name)
@@ -142,6 +148,19 @@ impl Discovery {
     pub fn browse(&self) -> Result<Browser, DiscoveryError> {
         Ok(Browser {
             events: self.daemon.browse(SERVICE_DOMAIN)?,
+        })
+    }
+
+    /// Reports when an announced name had to be changed because another node uses it:
+    /// the instance name gets a suffix such as ` (2)`, the host name one such as `-2`
+    /// (SHIP TS 7.1, RFC 6762 9).
+    ///
+    /// # Errors
+    ///
+    /// [`DiscoveryError::Mdns`] if the service is not running.
+    pub fn renames(&self) -> Result<Renames, DiscoveryError> {
+        Ok(Renames {
+            events: self.daemon.monitor()?,
         })
     }
 
@@ -206,6 +225,40 @@ impl Browser {
                 | ServiceEvent::ServiceFound(..)
                 | ServiceEvent::SearchStopped(_)
                 | _ => {}
+            }
+        }
+    }
+}
+
+/// A name of this node changed to resolve a conflict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rename {
+    /// The name as announced.
+    pub original: String,
+    /// The name now in use.
+    pub new: String,
+}
+
+/// Reports name changes of announcements; see [`Discovery::renames`].
+pub struct Renames {
+    events: mdns_sd::Receiver<DaemonEvent>,
+}
+
+impl core::fmt::Debug for Renames {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Renames").finish_non_exhaustive()
+    }
+}
+
+impl Renames {
+    /// The next name change; `None` once the mDNS service stopped.
+    pub async fn next(&mut self) -> Option<Rename> {
+        loop {
+            if let DaemonEvent::NameChange(change) = self.events.recv_async().await.ok()? {
+                return Some(Rename {
+                    original: change.original,
+                    new: change.new_name,
+                });
             }
         }
     }

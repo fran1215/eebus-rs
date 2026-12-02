@@ -34,8 +34,8 @@ ESP32 with esp-idf) later.
 | Crate | Status | Purpose |
 | ----- | ------ | ------- |
 | [`eebus-json`](crates/eebus-json) | ✅ usable | Serde support for EEBUS JSON, where every XSD complex type is an array of single-key objects (`{"a":[{"b":1},{"c":2}]}`). |
-| [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI and PIN types, and the connection state machine (CMI → Hello → handshake → PIN → data exchange → close). |
-| [`eebus-ship-tokio`](crates/eebus-ship-tokio) | ✅ usable | SHIP over the network: node identity (certificate, SKI), TLS 1.2 with OpenSSL, WebSocket, keepalive, mDNS announce/browse. |
+| [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI and PIN types, TXT records, the connection state machine (CMI → Hello → handshake → PIN → data exchange → close) and the connection policy of a node (`Peers`). |
+| [`eebus-ship-tokio`](crates/eebus-ship-tokio) | ✅ usable | SHIP over the network: `ShipNode` (connection management), node identity (certificate, SKI), TLS 1.2 with OpenSSL, WebSocket, keepalive, mDNS announce/browse. |
 | [`eebus-spine-model`](crates/eebus-spine-model) | ✅ generated | All SPINE 1.3.0 data types (datagram, commands, every function), generated from the XSDs. |
 | `eebus-spine` | planned | SPINE device model, node management, bindings and subscriptions. |
 | [`spine-codegen`](tools/spine-codegen) | tool | Generates `eebus-spine-model` from the XSDs (not published). |
@@ -58,9 +58,11 @@ implementation (e.g. [eebus-go](https://github.com/enbility/eebus-go)) and excha
       ping/pong keepalive, mDNS announce/browse
 - [x] Interop test against eebus-go (v0.7.0 `cmd/hems`): discovery both ways, TLS, SHIP up to data
       exchange in both roles, access methods, SPINE `data` frames, keepalive
-- [ ] Node manager: reconnection with backoff, double-connection resolution by SKI (SHIP TS
-      12.2.2), connection limits (SHIP TS 8.1), mDNS name conflicts
-- [ ] TLS session resumption for outgoing connections (SHIP TS 9.6; incoming ones resume already)
+- [x] Node: connection policy (`Peers`, sans-IO) and `ShipNode` — registration and reconnection
+      with growing random delays (SHIP TS 5, 6), retry rules after Hello abort and
+      `removedConnection`, double connections by SKI (SHIP TS 12.2.2), connection limits (SHIP TS
+      8.1), auto accept (SHIP TS 12.3.1.1), mDNS TTL and name conflicts (SHIP TS 7)
+- [x] TLS session resumption in both roles (SHIP TS 9.6)
 
 **Milestone 2: SPINE basics.**
 
@@ -100,7 +102,7 @@ The mDNS test needs multicast networking and is ignored by default:
 
 ### Trying it against eebus-go
 
-`crates/eebus-ship-tokio/examples/ship_node.rs` is a SHIP node that prints every event. Run it
+`crates/eebus-ship-tokio/examples/ship_node.rs` is a `ShipNode` that prints every event. Run it
 with the SKI of the peer to trust, then start eebus-go's demo HEMS with the SKI it printed (without
 spaces); `go run ./cmd/hems 4712` without further arguments prints a certificate and key to use.
 
@@ -109,7 +111,8 @@ cargo run -p eebus-ship-tokio --example ship_node -- 4711 ./ship-node <eebus-go 
 go run ./cmd/hems 4712 <ship_node SKI> hems.crt hems.key   # in eebus-go
 ```
 
-Add `--connect` to make `ship_node` connect to the trusted nodes it discovers.
+Both sides find each other via mDNS and connect; whichever connects first wins, and a double
+connection is resolved as SHIP TS 12.2.2 describes.
 
 ### Regenerating the SPINE model
 

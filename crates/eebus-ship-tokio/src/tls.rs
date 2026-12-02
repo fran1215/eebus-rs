@@ -2,11 +2,14 @@
 
 use core::pin::Pin;
 use core::task::{Context, Poll};
+use std::collections::HashMap;
 use std::io;
+use std::sync::{Mutex, PoisonError};
 
 use openssl::error::ErrorStack;
 use openssl::ssl::{
-    SslContext, SslContextBuilder, SslMethod, SslOptions, SslVerifyMode, SslVersion,
+    Ssl, SslContext, SslContextBuilder, SslContextRef, SslMethod, SslOptions, SslRef, SslSession,
+    SslVerifyMode, SslVersion,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -25,8 +28,9 @@ pub(crate) const MAX_FRAGMENT: usize = 1024;
 /// no compression or renegotiation, and mutual authentication with any certificate.
 ///
 /// Certificates are not verified here: SHIP trusts the peer's public key (its SKI),
-/// which the application checks in the SHIP Hello phase (SHIP TS 12.1.1). Session
-/// resumption works for incoming connections (SHIP TS 9.6).
+/// which the application checks in the SHIP Hello phase (SHIP TS 12.1.1). Sessions
+/// of incoming connections are resumed by OpenSSL's server cache, those of outgoing
+/// connections by [`ClientTls`] (SHIP TS 9.6).
 pub(crate) fn context(identity: &Identity) -> Result<SslContext, ErrorStack> {
     let mut builder = SslContextBuilder::new(SslMethod::tls())?;
     builder.set_min_proto_version(Some(SslVersion::TLS1_2))?;
@@ -49,6 +53,74 @@ pub(crate) fn context(identity: &Identity) -> Result<SslContext, ErrorStack> {
     // Needed for session resumption when client certificates are requested.
     builder.set_session_id_context(b"eebus-ship")?;
     Ok(builder.build())
+}
+
+/// Maximum number of TLS sessions kept for resumption of outgoing connections.
+const MAX_SESSIONS: usize = 64;
+
+/// The TLS context for outgoing connections, with the sessions to resume
+/// (SHIP TS 9.6).
+pub(crate) struct ClientTls {
+    context: SslContext,
+    /// Sessions by peer (host and address). Every one was established with `context`.
+    sessions: Mutex<HashMap<String, SslSession>>,
+}
+
+impl core::fmt::Debug for ClientTls {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let sessions = self.sessions.lock().map_or(0, |sessions| sessions.len());
+        f.debug_struct("ClientTls")
+            .field("sessions", &sessions)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClientTls {
+    pub(crate) fn new(identity: &Identity) -> Result<Self, ErrorStack> {
+        Ok(Self {
+            context: context(identity)?,
+            sessions: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// A new TLS session for `peer`, resuming the previous one if there is one.
+    pub(crate) fn ssl(&self, peer: &str) -> Result<Ssl, ErrorStack> {
+        let mut ssl = Ssl::new(&self.context)?;
+        let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = sessions.get(peer) {
+            #[expect(
+                unsafe_code,
+                reason = "OpenSSL needs the session to come from the same context"
+            )]
+            // SAFETY: `set_session` requires `session` to belong to the `SslContext` of
+            // `ssl`. `ssl` was created from `self.context` above, and `remember` only
+            // stores sessions of connections whose context is `self.context`, which
+            // never changes.
+            unsafe {
+                ssl.set_session(session)?;
+            }
+        }
+        Ok(ssl)
+    }
+
+    /// Keeps the session of an established outgoing connection to `peer`.
+    pub(crate) fn remember(&self, peer: String, ssl: &SslRef) {
+        let own: &SslContextRef = &self.context;
+        if !core::ptr::eq(
+            core::ptr::from_ref(ssl.ssl_context()),
+            core::ptr::from_ref(own),
+        ) {
+            return;
+        }
+        let Some(session) = ssl.session() else {
+            return;
+        };
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if sessions.len() >= MAX_SESSIONS && !sessions.contains_key(&peer) {
+            sessions.clear();
+        }
+        sessions.insert(peer, session.to_owned());
+    }
 }
 
 /// Hands at most [`MAX_FRAGMENT`] bytes to each write of the TLS stream, so that every

@@ -8,7 +8,7 @@ use eebus_ship::connection::{CommandError, Config, Event, Output};
 use eebus_ship::model::ConnectionCloseReason;
 use eebus_ship::{Connection, NodePin, Role, Ski};
 use futures_util::{SinkExt as _, StreamExt as _};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
 use tokio_tungstenite::WebSocketStream;
@@ -50,6 +50,8 @@ enum Command {
         pin: NodePin,
         reply: oneshot::Sender<Result<(), CommandError>>,
     },
+    /// Ping the peer now; a missing pong closes the connection.
+    Ping,
 }
 
 /// Sends commands to a running SHIP connection. Cheap to clone, so several tasks can
@@ -125,6 +127,11 @@ impl ShipSender {
         self.request(Command::RequestAccessMethods).await
     }
 
+    /// Pings the peer now (SHIP TS 12.2.2); a missing pong closes the connection.
+    pub(crate) async fn ping(&self) -> Result<(), RequestError> {
+        self.command(Command::Ping).await
+    }
+
     /// Sends the PIN the peer expects; see [`Connection::send_pin`].
     ///
     /// # Errors
@@ -179,6 +186,16 @@ impl ShipConnection {
     #[must_use]
     pub const fn peer_addr(&self) -> SocketAddr {
         self.peer_addr
+    }
+
+    /// Hands out the events of the connection: the connection delivers `events`
+    /// instead, and the original event queue is returned.
+    pub(crate) fn redirect(
+        mut self,
+        events: mpsc::Receiver<Event>,
+    ) -> (Self, mpsc::Receiver<Event>) {
+        let original = core::mem::replace(&mut self.events, events);
+        (self, original)
     }
 }
 
@@ -265,6 +282,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
                         if let Err(error) = self.websocket.close(None).await {
                             debug!(%error, "closing the WebSocket failed");
                         }
+                        // The WebSocket leaves its transport open; shutting it down ends
+                        // TLS with close_notify, so the session can be resumed later
+                        // (SHIP TS 9.6, RFC 5246 7.2.1).
+                        if let Err(error) = self.websocket.get_mut().shutdown().await {
+                            debug!(%error, "shutting down the transport failed");
+                        }
                         return ControlFlow::Break(());
                     }
                 }
@@ -336,6 +359,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
             Command::SendPin { pin, reply } => {
                 let _ = reply.send(self.connection.send_pin(&pin, now));
             }
+            Command::Ping => {
+                if self.pong_due.is_none() {
+                    self.next_ping = Instant::now();
+                }
+            }
         }
     }
 
@@ -362,7 +390,7 @@ fn now() -> std::time::Instant {
     Instant::now().into_std()
 }
 
-async fn sleep_until_some(deadline: Option<Instant>) {
+pub(crate) async fn sleep_until_some(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline).await,
         None => core::future::pending().await,

@@ -8,6 +8,7 @@
 //! that declares them next to it (`generated.rs` for `generated/`). Previously
 //! generated files are replaced; other files are left alone. The output is formatted
 //! with `rustfmt` when it is available.
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

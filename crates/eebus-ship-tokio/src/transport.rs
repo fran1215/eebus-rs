@@ -1,5 +1,6 @@
 //! Accepting and opening SHIP connections: TCP, TLS 1.2 and the WebSocket handshake.
 
+use alloc::sync::Arc;
 use core::net::{IpAddr, SocketAddr};
 use core::pin::Pin;
 use core::time::Duration;
@@ -15,11 +16,13 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite;
 
 use crate::driver::{self, ShipConnection};
-use crate::tls::{self, LimitedWrites};
+use crate::tls::{self, ClientTls, LimitedWrites};
 use crate::{Identity, IdentityError, ski_of, websocket};
 
 /// Time allowed for the TLS and WebSocket handshakes together.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// SHIP TS 8.3: establishing a TCP connection takes at most about 10 s.
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 type TlsStream = LimitedWrites<SslStream<TcpStream>>;
 
@@ -134,10 +137,11 @@ impl Incoming {
     }
 }
 
-/// Opens SHIP connections to other nodes.
+/// Opens SHIP connections to other nodes. Clones share the TLS sessions kept for
+/// resumption (SHIP TS 9.6).
 #[derive(Debug, Clone)]
 pub struct ShipConnector {
-    tls: SslContext,
+    tls: Arc<ClientTls>,
 }
 
 impl ShipConnector {
@@ -148,7 +152,7 @@ impl ShipConnector {
     /// [`TransportError::TlsSetup`] if the identity cannot be used for TLS.
     pub fn new(identity: &Identity) -> Result<Self, TransportError> {
         Ok(Self {
-            tls: tls::context(identity)?,
+            tls: Arc::new(ClientTls::new(identity)?),
         })
     }
 
@@ -157,12 +161,14 @@ impl ShipConnector {
     /// server name, SHIP TS 9.4) and `path` the `path` of its TXT record.
     ///
     /// Check [`PendingConnection::peer_ski`] before starting SHIP: whoever answers at
-    /// the address may be a different node than expected.
+    /// the address may be a different node than expected. A previous TLS session with
+    /// the same host and address is resumed if the peer still knows it.
     ///
     /// # Errors
     ///
-    /// [`TransportError::Io`] if the TCP connection fails, any other
-    /// [`TransportError`] if a handshake fails.
+    /// [`TransportError::Io`] if the TCP connection fails, [`TransportError::Timeout`]
+    /// if it takes longer than 10 s (SHIP TS 8.3), any other [`TransportError`] if a
+    /// handshake fails.
     pub async fn connect(
         &self,
         address: SocketAddr,
@@ -170,14 +176,18 @@ impl ShipConnector {
         path: &str,
     ) -> Result<PendingConnection, TransportError> {
         let host = host.trim_end_matches('.');
-        let mut ssl = Ssl::new(&self.tls)?;
+        let peer = format!("{host}|{address}");
+        let mut ssl = self.tls.ssl(&peer)?;
         if !host.is_empty() && host.parse::<IpAddr>().is_err() {
             ssl.set_hostname(host)?;
         }
         let uri = websocket_uri(address, host, path);
-        let stream = TcpStream::connect(address).await?;
+        let stream = tokio::time::timeout(TCP_CONNECT_TIMEOUT, TcpStream::connect(address))
+            .await
+            .map_err(|_| TransportError::Timeout)??;
         with_timeout(async {
             let (stream, peer_ski) = tls_handshake(stream, ssl, Role::Client).await?;
+            self.tls.remember(peer, stream.get_ref().ssl());
             let websocket = websocket::connect(stream, &uri).await?;
             Ok(PendingConnection {
                 websocket,
@@ -264,6 +274,12 @@ impl PendingConnection {
     #[must_use]
     pub const fn peer_addr(&self) -> SocketAddr {
         self.peer_addr
+    }
+
+    /// Whether the TLS session of a previous connection was resumed (SHIP TS 9.6).
+    #[must_use]
+    pub fn session_reused(&self) -> bool {
+        self.websocket.get_ref().get_ref().ssl().session_reused()
     }
 
     /// Name of the negotiated TLS cipher suite, e.g. `ECDHE-ECDSA-AES128-GCM-SHA256`.

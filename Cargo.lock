@@ -110,6 +110,7 @@ name = "eebus-ship"
 version = "0.1.0"
 dependencies = [
  "eebus-json",
+ "fastrand",
  "serde",
  "serde_json",
  "thiserror",

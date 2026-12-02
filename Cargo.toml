@@ -22,6 +22,8 @@ serde = { version = "1", features = ["derive"] }
 # `preserve_order`: XSD sequences are ordered, so object members must keep declaration order.
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
+# Random delays between connection attempts (eebus-ship peers).
+fastrand = { version = "2", default-features = false }
 
 # Transport (eebus-ship-tokio)
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -34,7 +36,10 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 # Lint policy: the effective-rust baseline. `-D warnings` belongs on the CI command line.
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Denied, not forbidden: eebus-ship-tokio needs one documented `unsafe` call into OpenSSL.
+# Every other crate forbids it in its root module.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "warn"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
@@ -93,6 +98,11 @@ mem_forget = "warn"
 
 # casts
 as_conversions = "warn"
+
+# unsafe hygiene
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_doc = "warn"
 
 # lint hygiene
 allow_attributes = "warn"
