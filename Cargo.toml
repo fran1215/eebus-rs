@@ -16,6 +16,8 @@ categories = ["network-programming", "embedded"]
 eebus-json = { path = "crates/eebus-json" }
 eebus-ship = { path = "crates/eebus-ship" }
 eebus-ship-tokio = { path = "crates/eebus-ship-tokio" }
+eebus-tokio = { path = "crates/eebus-tokio" }
+eebus-spine = { path = "crates/eebus-spine" }
 eebus-spine-model = { path = "crates/eebus-spine-model" }
 
 serde = { version = "1", features = ["derive"] }

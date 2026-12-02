@@ -1,0 +1,27 @@
+[package]
+name = "eebus-tokio"
+description = "An EEBUS node for tokio: SPINE devices talking over SHIP connections"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+eebus-json.workspace = true
+eebus-ship.workspace = true
+eebus-ship-tokio.workspace = true
+eebus-spine.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

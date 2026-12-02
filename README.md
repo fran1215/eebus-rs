@@ -3,9 +3,8 @@
 A Rust implementation of the [EEBUS](https://www.eebus.org) protocol stack: **SHIP** (Smart Home IP,
 the secure transport) and **SPINE** (the device/feature data model and datagram protocol).
 
-> **Status:** early development. SHIP works end to end (discovery, TLS, WebSocket, the full
-> connection state machine) and has been tested against eebus-go; the SPINE data model is
-> generated from the XSDs, and the SPINE protocol logic is next. APIs will change.
+> **Status:** early development. SHIP and the SPINE protocol work end to end and have been tested
+> against eebus-go; use cases are next. APIs will change.
 
 ## Design
 
@@ -37,7 +36,8 @@ ESP32 with esp-idf) later.
 | [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI and PIN types, TXT records, the connection state machine (CMI → Hello → handshake → PIN → data exchange → close) and the connection policy of a node (`Peers`). |
 | [`eebus-ship-tokio`](crates/eebus-ship-tokio) | ✅ usable | SHIP over the network: `ShipNode` (connection management), node identity (certificate, SKI), TLS 1.2 with OpenSSL, WebSocket, keepalive, mDNS announce/browse. |
 | [`eebus-spine-model`](crates/eebus-spine-model) | ✅ generated | All SPINE 1.3.0 data types (datagram, commands, every function), generated from the XSDs. |
-| `eebus-spine` | planned | SPINE device model, node management, bindings and subscriptions. |
+| [`eebus-spine`](crates/eebus-spine) | ✅ sans-IO core | SPINE engine: local device model, detailed and use case discovery, message counters and results, subscriptions, bindings, write approval. |
+| [`eebus-tokio`](crates/eebus-tokio) | ✅ usable | `EebusNode`: SPINE over SHIP connections, the full stack for applications. |
 | [`spine-codegen`](tools/spine-codegen) | tool | Generates `eebus-spine-model` from the XSDs (not published). |
 
 ## Roadmap
@@ -67,8 +67,14 @@ implementation (e.g. [eebus-go](https://github.com/enbility/eebus-go)) and excha
 **Milestone 2: SPINE basics.**
 
 - [x] Data model generated from the SPINE 1.3.0 XSDs
-- [ ] Device/entity/feature model, message counters, acknowledgements, result handling
-- [ ] Detailed discovery, use case discovery, subscriptions and bindings
+- [x] Device/entity/feature model, message counters, acknowledgements, result handling, response
+      timeouts
+- [x] Detailed discovery (with runtime changes), use case discovery, subscriptions with
+      notifications, bindings, destination list
+- [x] `EebusNode`: SPINE over SHIP; tested against eebus-go (discovery and use cases in both
+      directions, NodeManagement subscriptions)
+- [ ] Restricted function exchange helpers (partial reads/writes, selectors; SPINE TS 5.3.4)
+- [ ] Persistence hooks for subscriptions and bindings
 
 **Milestone 3: Use cases.** The first actors and use cases on top of SPINE (to be chosen).
 
