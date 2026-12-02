@@ -17,16 +17,27 @@
 //! [`Output::Send`] as a WebSocket binary frame (`message.encode()`), and once
 //! [`Event::Closed`] appears, close the WebSocket after sending what came before it.
 //!
-//! This node has no PIN of its own (its PIN state is `none`). PINs required by the
-//! peer are supported through [`Event::PeerPinState`] and [`Connection::send_pin`].
+//! # PINs
+//!
+//! Both directions of SHIP PIN verification (SHIP TS 13.4.4.3) are supported:
+//!
+//! - **This node's PIN** is optional and configured per connection with
+//!   [`Config::own_pin`]. The connection verifies the PINs the peer sends and imposes
+//!   the brute-force penalties; the application persists [`Event::PinAttempts`] and
+//!   [`Event::PinVerified`] so that they outlive the connection.
+//! - **The peer's PIN**: when the peer expects one ([`Event::PeerPinState`]), the
+//!   application sends it with [`Connection::send_pin`].
 
 mod handshake;
 mod hello;
 mod pin;
 
+pub use pin::{OwnPin, PinAttempts, PinCheck, Restrictions};
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::NodePin;
 use crate::message::{CMI_HEAD_CONNECTION_DATA_PREPARATION, DecodeError, MessageType, ShipMessage};
 use crate::model::{
     AccessMethods, ConnectionClose, ConnectionClosePhase, ConnectionCloseReason,
@@ -63,11 +74,21 @@ pub struct Config {
     /// `protocolId`s of received `data` messages passed to the application; others
     /// are skipped (SHIP TS 13.4.5.2.4). Default: SPINE (`ee1.0`).
     pub protocol_ids: Vec<String>,
+    /// This node's PIN requirement towards the peer. Default: [`OwnPin::None`].
+    pub own_pin: OwnPin,
+    /// Penalty after the 3rd to 5th invalid PIN: at least 10 s, default 15 s.
+    pub pin_penalty: Duration,
+    /// Penalty after the 6th and every later invalid PIN: at least 60 s, default 90 s.
+    pub pin_penalty_long: Duration,
+    /// How long to wait for [`Connection::send_pin`] while the peer requires a PIN
+    /// before closing the connection. `None` (default): wait until the application
+    /// sends a PIN or closes the connection.
+    pub pin_input_timeout: Option<Duration>,
 }
 
 impl Config {
     /// Default configuration for a node with the given SHIP ID that announces itself
-    /// via mDNS.
+    /// via mDNS and has no PIN.
     pub fn new(ship_id: impl Into<String>) -> Self {
         Self {
             trusted: false,
@@ -81,6 +102,10 @@ impl Config {
                 dns: None,
             },
             protocol_ids: vec![crate::PROTOCOL_ID_SPINE.to_owned()],
+            own_pin: OwnPin::None,
+            pin_penalty: Duration::from_secs(15),
+            pin_penalty_long: Duration::from_secs(90),
+            pin_input_timeout: None,
         }
     }
 
@@ -92,6 +117,8 @@ impl Config {
             .hello_timeout
             .clamp(Duration::from_secs(60), Duration::from_secs(240));
         self.max_prolongations = self.max_prolongations.map(|max| max.max(2));
+        self.pin_penalty = self.pin_penalty.max(Duration::from_secs(10));
+        self.pin_penalty_long = self.pin_penalty_long.max(Duration::from_secs(60));
         self
     }
 }
@@ -105,17 +132,30 @@ pub enum Output {
     Event(Event),
 }
 
+/// Notification for the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Event {
-    /// Data exchange is possible, or its restriction changed. `restricted` means the
-    /// peer limits the data it exchanges until it receives its PIN.
-    DataExchangeReady { restricted: bool },
-    /// The peer's PIN requirement. If it is `Required` or `Optional`, the application
-    /// may call [`Connection::send_pin`]; with `Required`, data exchange only starts
-    /// after a valid PIN (or the application closes the connection).
+    /// Data exchange is enabled, with these PIN restrictions.
+    DataExchangeReady(Restrictions),
+    /// The PIN restrictions changed during data exchange because a PIN was accepted.
+    RestrictionsChanged(Restrictions),
+    /// The peer expects a PIN (its state is `Required` or `Optional`), or its
+    /// `inputPermission` changed. The application may call [`Connection::send_pin`],
+    /// preferably once `inputPermission` is `Ok`. With `Required`, data exchange starts
+    /// only after the peer accepted a PIN, so send one or close the connection (see
+    /// also [`Config::pin_input_timeout`]).
     PeerPinState(ConnectionPinState),
     /// The peer rejected the PIN sent with [`Connection::send_pin`].
     PinRejected,
+    /// The peer sent this node's valid PIN. Store this for the peer's SKI and use
+    /// [`OwnPin::Verified`] on later connections. The first peer to send the PIN
+    /// after a factory reset may get a second factor trust level of 32, later ones 16
+    /// (SHIP TS 12.5).
+    PinVerified,
+    /// The brute-force protection state towards the peer changed (an invalid PIN, or
+    /// the end of a penalty). Store it persistently; see [`PinAttempts`].
+    PinAttempts(PinAttempts),
     /// Received application data.
     Data(Data),
     /// The peer's access methods, received after [`Connection::request_access_methods`].
@@ -128,6 +168,7 @@ pub enum Event {
 
 /// Why a connection ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CloseReason {
     /// No valid CMI message arrived within `CmiTimeout`.
     CmiTimeout,
@@ -144,8 +185,12 @@ pub enum CloseReason {
         error: HandshakeErrorCode,
         local: bool,
     },
-    /// The peer's PIN state did not arrive in time.
+    /// The peer did not send its PIN state in time, either at the start of PIN
+    /// verification or after this node sent a PIN.
     PinTimeout,
+    /// The application did not send the PIN the peer requires within
+    /// [`Config::pin_input_timeout`].
+    PinInputTimeout,
     /// The peer sent an invalid PIN state.
     PinProtocolError,
     /// Regular termination; `local` if this node initiated it.
@@ -174,13 +219,12 @@ pub enum Phase {
 
 /// Error of an application command.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CommandError {
     #[error("data exchange is not enabled")]
     NotReady,
     #[error("the peer does not expect a PIN")]
     PinNotExpected,
-    #[error("a PIN must be 8 to 16 hexadecimal digits")]
-    InvalidPin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,7 +249,12 @@ struct Timers {
     send_prolongation: Option<Instant>,
     prolongation_reply: Option<Instant>,
     handshake: Option<Instant>,
-    pin: Option<Instant>,
+    /// The peer's PIN state is due.
+    peer_pin: Option<Instant>,
+    /// The application has to send the PIN the peer requires.
+    pin_input: Option<Instant>,
+    /// End of the penalty for invalid PINs; running = `inputPermission` "busy".
+    penalty: Option<Instant>,
     close: Option<Instant>,
 }
 
@@ -217,7 +266,9 @@ impl Timers {
             self.send_prolongation,
             self.prolongation_reply,
             self.handshake,
-            self.pin,
+            self.peer_pin,
+            self.pin_input,
+            self.penalty,
             self.close,
         ]
         .into_iter()
@@ -257,11 +308,11 @@ impl Connection {
     /// Starts a connection right after the WebSocket was opened. A client sends its
     /// CMI message immediately.
     pub fn new(role: Role, config: Config, now: Instant) -> Self {
-        let config = config.clamped();
+        let mut config = config.clamped();
         let mut connection = Self {
             role,
             hello: hello::Hello::new(config.trusted),
-            pin: pin::Pin::default(),
+            pin: pin::Pin::new(std::mem::take(&mut config.own_pin)),
             timers: Timers {
                 cmi: Some(now + config.cmi_timeout),
                 ..Timers::default()
@@ -330,9 +381,7 @@ impl Connection {
         if expired(&mut self.timers.handshake, now) {
             self.handshake_abort(HandshakeErrorCode::Timeout);
         }
-        if expired(&mut self.timers.pin, now) {
-            self.finish(CloseReason::PinTimeout);
-        }
+        self.pin_timeouts(now);
         if expired(&mut self.timers.close, now) {
             if let State::Closing(reason) = self.state {
                 self.finish(CloseReason::Terminated {
@@ -408,8 +457,19 @@ impl Connection {
         Ok(())
     }
 
-    /// Sends the PIN the peer asked for (see [`Event::PeerPinState`]).
-    pub fn send_pin(&mut self, pin: &str, now: Instant) -> Result<(), CommandError> {
+    /// Sends the PIN the peer expects (see [`Event::PeerPinState`]). The answer is a
+    /// new [`Event::PeerPinState`], [`Event::DataExchangeReady`] or
+    /// [`Event::RestrictionsChanged`] if the peer accepted it, or
+    /// [`Event::PinRejected`].
+    ///
+    /// SHIP TS 12.5: only send a PIN to a peer whose public key the user verified
+    /// (user trust level of at least 32), and discard the PIN afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::PinNotExpected`] if the peer's PIN state is neither `Required`
+    /// nor `Optional`, or the connection is closing.
+    pub fn send_pin(&mut self, pin: &NodePin, now: Instant) -> Result<(), CommandError> {
         self.pin_send(pin, now)
     }
 
@@ -453,8 +513,8 @@ impl Connection {
             State::HandshakeListenProposal
             | State::HandshakeListenConfirm(_)
             | State::HandshakeListenChoice => self.handshake_handle(message, now),
-            State::PinVerification => self.pin_handle(message),
-            State::DataExchange | State::Closing(_) => self.data_exchange_handle(message),
+            State::PinVerification => self.pin_handle(message, now),
+            State::DataExchange | State::Closing(_) => self.data_exchange_handle(message, now),
         }
     }
 
@@ -473,7 +533,7 @@ impl Connection {
         }
     }
 
-    fn data_exchange_handle(&mut self, message: ShipMessage) {
+    fn data_exchange_handle(&mut self, message: ShipMessage, now: Instant) {
         match message {
             ShipMessage::Data(data) => {
                 if self.config.protocol_ids.contains(&data.header.protocol_id) {
@@ -493,7 +553,7 @@ impl Connection {
                 message @ (ControlMessage::ConnectionPinState(_)
                 | ControlMessage::ConnectionPinError(_)
                 | ControlMessage::ConnectionPinInput(_)),
-            ) => self.pin_control(message),
+            ) => self.pin_control(message, now),
             ShipMessage::End(close) => self.close_received(close),
             // Messages of earlier states are not expected here and are ignored.
             ShipMessage::Control(_) | ShipMessage::Init { .. } => {}
@@ -545,13 +605,5 @@ impl Connection {
             max_time: None,
             reason: None,
         }));
-    }
-
-    /// The node's own PIN state: this implementation has no PIN.
-    fn own_pin_state() -> ConnectionPinState {
-        ConnectionPinState {
-            pin_state: crate::model::PinState::None,
-            input_permission: None,
-        }
     }
 }

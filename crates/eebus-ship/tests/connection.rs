@@ -3,9 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use eebus_ship::connection::{CloseReason, CommandError, Config, Event, Output, Phase};
+use eebus_ship::connection::{
+    CloseReason, CommandError, Config, Event, Output, OwnPin, Phase, PinAttempts, PinCheck,
+    Restrictions,
+};
 use eebus_ship::model::*;
-use eebus_ship::{Connection, PROTOCOL_ID_SPINE, Role, ShipMessage};
+use eebus_ship::{Connection, NodePin, PROTOCOL_ID_SPINE, Role, ShipMessage};
 use serde_json::json;
 
 /// Records what one side sent and which events it emitted.
@@ -28,6 +31,26 @@ impl Log {
             .iter()
             .filter_map(|message| match message {
                 ShipMessage::Control(ControlMessage::ConnectionHello(hello)) => Some(hello),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pin_states(&self) -> Vec<ConnectionPinState> {
+        self.sent
+            .iter()
+            .filter_map(|message| match message {
+                ShipMessage::Control(ControlMessage::ConnectionPinState(state)) => Some(*state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pin_attempts(&self) -> Vec<PinAttempts> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PinAttempts(attempts) => Some(*attempts),
                 _ => None,
             })
             .collect()
@@ -117,9 +140,36 @@ impl Pair {
 
 fn ready(log: &Log) -> bool {
     log.events
-        .iter()
-        .any(|e| matches!(e, Event::DataExchangeReady { restricted: false }))
+        .contains(&Event::DataExchangeReady(Restrictions::default()))
 }
+
+fn pin(text: &str) -> NodePin {
+    text.parse().unwrap()
+}
+
+fn with_pin(own_pin: OwnPin) -> Config {
+    Config {
+        own_pin,
+        ..config(true)
+    }
+}
+
+fn state(pin_state: PinState, input_permission: Option<PinInputPermission>) -> ConnectionPinState {
+    ConnectionPinState {
+        pin_state,
+        input_permission,
+    }
+}
+
+fn attempts(failed: u32, penalty_secs: u64) -> PinAttempts {
+    PinAttempts {
+        failed,
+        penalty: Duration::from_secs(penalty_secs),
+    }
+}
+
+const OK: Option<PinInputPermission> = Some(PinInputPermission::Ok);
+const BUSY: Option<PinInputPermission> = Some(PinInputPermission::Busy);
 
 #[test]
 fn trusted_peers_reach_data_exchange() {
@@ -403,7 +453,11 @@ fn cmi_timeout_and_failure() {
 /// Feeds a fresh server through CMI and Hello, so the next frame is the client's
 /// protocol handshake proposal.
 fn server_in_handshake(now: Instant) -> Connection {
-    let mut server = Connection::new(Role::Server, config(true), now);
+    server_with_config_in_handshake(config(true), now)
+}
+
+fn server_with_config_in_handshake(config: Config, now: Instant) -> Connection {
+    let mut server = Connection::new(Role::Server, config, now);
     server.handle_frame(&ShipMessage::CMI.encode(), now);
     let hello = ShipMessage::Control(ControlMessage::ConnectionHello(ConnectionHello {
         phase: ConnectionHelloPhase::Ready,
@@ -499,10 +553,40 @@ fn client_in_pin_verification(now: Instant) -> Connection {
     client
 }
 
+/// Runs a server against a scripted client up to PIN verification, discarding the
+/// server's own PIN state.
+fn server_in_pin_verification(config: Config, now: Instant) -> Connection {
+    let mut server = server_with_config_in_handshake(config, now);
+    let handshake = |handshake_type| {
+        ShipMessage::Control(ControlMessage::MessageProtocolHandshake(
+            MessageProtocolHandshake {
+                handshake_type,
+                version: ProtocolVersion { major: 1, minor: 0 },
+                formats: MessageProtocolFormats {
+                    format: vec!["JSON-UTF8".to_owned()],
+                },
+            },
+        ))
+        .encode()
+    };
+    server.handle_frame(&handshake(ProtocolHandshakeType::AnnounceMax), now);
+    server.handle_frame(&handshake(ProtocolHandshakeType::Select), now);
+    while server.poll_output().is_some() {}
+    assert_eq!(server.phase(), Phase::PinVerification);
+    server
+}
+
 fn pin_state(pin_state: PinState, input_permission: Option<PinInputPermission>) -> Vec<u8> {
-    ShipMessage::Control(ControlMessage::ConnectionPinState(ConnectionPinState {
+    ShipMessage::Control(ControlMessage::ConnectionPinState(state(
         pin_state,
         input_permission,
+    )))
+    .encode()
+}
+
+fn pin_input(pin: &str) -> Vec<u8> {
+    ShipMessage::Control(ControlMessage::ConnectionPinInput(ConnectionPinInput {
+        pin: pin.to_owned(),
     }))
     .encode()
 }
@@ -511,10 +595,7 @@ fn pin_state(pin_state: PinState, input_permission: Option<PinInputPermission>) 
 fn peer_requires_pin() {
     let now = Instant::now();
     let mut client = client_in_pin_verification(now);
-    let required = ConnectionPinState {
-        pin_state: PinState::Required,
-        input_permission: Some(PinInputPermission::Ok),
-    };
+    let required = state(PinState::Required, OK);
     client.handle_frame(
         &pin_state(required.pin_state, required.input_permission),
         now,
@@ -529,8 +610,7 @@ fn peer_requires_pin() {
         Err(CommandError::NotReady)
     );
 
-    assert_eq!(client.send_pin("12ab", now), Err(CommandError::InvalidPin));
-    client.send_pin("12ABC34D", now).unwrap();
+    client.send_pin(&pin("12ab c34d"), now).unwrap();
     assert_eq!(
         client.poll_output(),
         Some(Output::Send(ShipMessage::Control(
@@ -552,14 +632,14 @@ fn peer_requires_pin() {
         client.poll_output(),
         Some(Output::Event(Event::PinRejected))
     );
-    client.send_pin("12abc34e", now).unwrap();
+    client.send_pin(&pin("12abc34e"), now).unwrap();
     client.poll_output();
     client.handle_frame(&pin_state(PinState::PinOk, None), now);
     assert_eq!(
         client.poll_output(),
-        Some(Output::Event(Event::DataExchangeReady {
-            restricted: false
-        }))
+        Some(Output::Event(Event::DataExchangeReady(
+            Restrictions::default()
+        )))
     );
     assert_eq!(client.phase(), Phase::DataExchange);
 }
@@ -568,15 +648,229 @@ fn peer_requires_pin() {
 fn peer_with_optional_pin_allows_restricted_data_exchange() {
     let now = Instant::now();
     let mut client = client_in_pin_verification(now);
-    client.handle_frame(
-        &pin_state(PinState::Optional, Some(PinInputPermission::Ok)),
-        now,
-    );
+    client.handle_frame(&pin_state(PinState::Optional, OK), now);
     let outputs: Vec<_> = std::iter::from_fn(|| client.poll_output()).collect();
-    assert!(outputs.contains(&Output::Event(Event::DataExchangeReady {
-        restricted: true
-    })));
+    assert!(
+        outputs.contains(&Output::Event(Event::DataExchangeReady(Restrictions {
+            local: false,
+            peer: true
+        })))
+    );
     assert_eq!(client.phase(), Phase::DataExchange);
+}
+
+#[test]
+fn own_required_pin_blocks_data_exchange_until_verified() {
+    let check = PinCheck::new(pin("12AB C34D"));
+    let mut pair = Pair::new(config(true), with_pin(OwnPin::Required(check)));
+    assert_eq!(pair.client.phase(), Phase::PinVerification);
+    assert_eq!(pair.server.phase(), Phase::PinVerification);
+    assert_eq!(
+        pair.client_log.events,
+        vec![Event::PeerPinState(state(PinState::Required, OK))]
+    );
+    assert_eq!(pair.server_log.events, vec![]);
+    assert_eq!(
+        (pair.client.poll_timeout(), pair.server.poll_timeout()),
+        (None, None),
+        "without pin_input_timeout both wait for the user indefinitely"
+    );
+
+    // The first invalid PINs are counted, without penalty.
+    pair.client.send_pin(&pin("12ABC34E"), pair.now).unwrap();
+    pair.pump();
+    assert_eq!(pair.client_log.events.last(), Some(&Event::PinRejected));
+    assert_eq!(
+        pair.server_log.events,
+        vec![Event::PinAttempts(attempts(1, 0))]
+    );
+
+    pair.client.send_pin(&pin("12ABC34D"), pair.now).unwrap();
+    pair.pump();
+    assert_eq!(
+        pair.server_log.events[1..],
+        [
+            Event::PinVerified,
+            Event::DataExchangeReady(Restrictions::default())
+        ]
+    );
+    assert!(ready(&pair.client_log));
+    assert_eq!(
+        pair.server_log.pin_states(),
+        vec![state(PinState::Required, OK), state(PinState::PinOk, None)]
+    );
+}
+
+#[test]
+fn own_optional_pin_restricts_data_exchange_until_verified() {
+    let check = PinCheck::new(pin("5555AAAAFF"));
+    let mut pair = Pair::new(config(true), with_pin(OwnPin::Optional(check)));
+    assert_eq!(pair.client.phase(), Phase::DataExchange);
+    assert_eq!(
+        pair.server_log.events,
+        vec![Event::DataExchangeReady(Restrictions {
+            local: true,
+            peer: false
+        })]
+    );
+    assert_eq!(
+        pair.client_log.events,
+        vec![
+            Event::PeerPinState(state(PinState::Optional, OK)),
+            Event::DataExchangeReady(Restrictions {
+                local: false,
+                peer: true
+            }),
+        ]
+    );
+
+    // The PIN can still be sent during data exchange to lift the restrictions.
+    pair.client
+        .send_pin(&pin("5555 aaaa ff"), pair.now)
+        .unwrap();
+    pair.pump();
+    assert_eq!(
+        pair.server_log.events[1..],
+        [
+            Event::PinVerified,
+            Event::RestrictionsChanged(Restrictions::default())
+        ]
+    );
+    assert_eq!(
+        pair.client_log.events.last(),
+        Some(&Event::RestrictionsChanged(Restrictions::default()))
+    );
+}
+
+#[test]
+fn invalid_pins_impose_growing_penalties() {
+    let server = Config {
+        // Below the minimum of SHIP TS 13.4.4.3.4: raised to 10 s.
+        pin_penalty: Duration::from_secs(1),
+        ..with_pin(OwnPin::Required(PinCheck::new(pin("12ABC34D"))))
+    };
+    let mut pair = Pair::new(config(true), server);
+    let wrong = pin("00000000");
+    for _ in 0..3 {
+        pair.client.send_pin(&wrong, pair.now).unwrap();
+        pair.pump();
+    }
+    // The third invalid PIN starts a penalty: the server reports "busy".
+    assert_eq!(
+        pair.server_log.pin_attempts().last(),
+        Some(&attempts(3, 10))
+    );
+    assert_eq!(
+        pair.client_log.events.last(),
+        Some(&Event::PeerPinState(state(PinState::Required, BUSY)))
+    );
+
+    // During the penalty even the valid PIN is neither evaluated nor counted.
+    pair.client.send_pin(&pin("12ABC34D"), pair.now).unwrap();
+    pair.pump();
+    assert!(!pair.server_log.events.contains(&Event::PinVerified));
+    assert_eq!(
+        pair.server_log.pin_states().last(),
+        Some(&state(PinState::Required, BUSY))
+    );
+
+    pair.advance(Duration::from_secs(10));
+    assert_eq!(
+        pair.client_log.events.last(),
+        Some(&Event::PeerPinState(state(PinState::Required, OK)))
+    );
+    for penalty in [10, 10, 90] {
+        pair.client.send_pin(&wrong, pair.now).unwrap();
+        pair.pump();
+        pair.advance(Duration::from_secs(penalty));
+    }
+    assert_eq!(
+        pair.server_log.pin_attempts(),
+        vec![
+            attempts(1, 0),
+            attempts(2, 0),
+            attempts(3, 10),
+            attempts(3, 0),
+            attempts(4, 10),
+            attempts(4, 0),
+            attempts(5, 10),
+            attempts(5, 0),
+            attempts(6, 90),
+            attempts(6, 0),
+        ]
+    );
+    assert_eq!(pair.client.phase(), Phase::PinVerification, "still waiting");
+}
+
+#[test]
+fn penalty_from_an_earlier_connection_is_served_first() {
+    let check = PinCheck {
+        pin: pin("12ABC34D"),
+        attempts: attempts(6, 90),
+    };
+    let mut pair = Pair::new(config(true), with_pin(OwnPin::Required(check)));
+    assert_eq!(
+        pair.server_log.pin_states(),
+        vec![state(PinState::Required, BUSY)]
+    );
+    pair.client.send_pin(&pin("12ABC34D"), pair.now).unwrap();
+    pair.pump();
+    assert!(!pair.server_log.events.contains(&Event::PinVerified));
+
+    pair.advance(Duration::from_secs(90));
+    assert_eq!(pair.server_log.pin_attempts(), vec![attempts(6, 0)]);
+    pair.client.send_pin(&pin("12ABC34D"), pair.now).unwrap();
+    pair.pump();
+    assert!(ready(&pair.client_log) && ready(&pair.server_log));
+}
+
+#[test]
+fn peer_that_sent_the_pin_before_gets_pin_ok() {
+    let pair = Pair::new(config(true), with_pin(OwnPin::Verified));
+    assert_eq!(
+        pair.server_log.pin_states(),
+        vec![state(PinState::PinOk, None)]
+    );
+    assert!(ready(&pair.client_log) && ready(&pair.server_log));
+}
+
+#[test]
+fn pin_input_is_evaluated_after_the_peer_pin_state_and_ignores_case() {
+    let now = Instant::now();
+    let check = PinCheck::new(pin("12ABC34D"));
+    let mut server = server_in_pin_verification(with_pin(OwnPin::Required(check)), now);
+
+    // SME_PIN_STATE_ASK_INIT: nothing but the peer's PIN state is evaluated first.
+    server.handle_frame(&pin_input("12abc34d"), now);
+    assert_eq!(server.poll_output(), None);
+
+    server.handle_frame(&pin_state(PinState::None, None), now);
+    server.handle_frame(&pin_input("12abc34d"), now);
+    let outputs: Vec<_> = std::iter::from_fn(|| server.poll_output()).collect();
+    assert_eq!(
+        outputs,
+        vec![
+            Output::Send(ShipMessage::Control(ControlMessage::ConnectionPinState(
+                state(PinState::PinOk, None)
+            ))),
+            Output::Event(Event::PinVerified),
+            Output::Event(Event::DataExchangeReady(Restrictions::default())),
+        ]
+    );
+}
+
+#[test]
+fn pin_input_timeout_closes_the_connection() {
+    let client = Config {
+        pin_input_timeout: Some(Duration::from_secs(120)),
+        ..config(true)
+    };
+    let check = PinCheck::new(pin("12ABC34D"));
+    let mut pair = Pair::new(client, with_pin(OwnPin::Required(check)));
+    pair.advance(Duration::from_secs(119));
+    assert_eq!(pair.client.phase(), Phase::PinVerification);
+    pair.advance(Duration::from_secs(1));
+    assert_eq!(pair.client_log.closed(), Some(CloseReason::PinInputTimeout));
 }
 
 #[test]

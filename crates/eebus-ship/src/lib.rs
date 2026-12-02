@@ -17,10 +17,12 @@
 pub mod connection;
 pub mod message;
 pub mod model;
+mod node_pin;
 mod ski;
 
 pub use connection::{Connection, Role};
 pub use message::{DecodeError, MessageType, ShipMessage};
+pub use node_pin::{NodePin, ParseNodePinError};
 pub use ski::{ParseSkiError, Ski};
 
 /// Service name announced via DNS-SD/mDNS (SHIP TS 7.2): `_ship._tcp`.
@@ -37,3 +39,16 @@ pub const SHIP_VERSION: model::ProtocolVersion = model::ProtocolVersion { major:
 
 /// The message format every SHIP node MUST support (SHIP TS 13.4.4.2.2).
 pub const FORMAT_JSON_UTF8: &str = "JSON-UTF8";
+
+/// Inserts a space between every 4 digits, the user representation of SKIs and PINs
+/// (SHIP TS 12.2, 12.5).
+fn group_by_four(digits: &str) -> String {
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 4);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && i % 4 == 0 {
+            grouped.push(' ');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}

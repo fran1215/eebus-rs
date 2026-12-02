@@ -34,7 +34,7 @@ ESP32 with esp-idf) later.
 | Crate | Status | Purpose |
 | ----- | ------ | ------- |
 | [`eebus-json`](crates/eebus-json) | ✅ usable | Serde support for EEBUS JSON, where every XSD complex type is an array of single-key objects (`{"a":[{"b":1},{"c":2}]}`). |
-| [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI type, and the connection state machine (CMI → Hello → handshake → PIN → data exchange → close). |
+| [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI and PIN types, and the connection state machine (CMI → Hello → handshake → PIN → data exchange → close). |
 | `eebus-ship-tokio` | planned | Network transport for SHIP. |
 | [`eebus-spine-model`](crates/eebus-spine-model) | ✅ generated | All SPINE 1.3.0 data types (datagram, commands, every function), generated from the XSDs. |
 | `eebus-spine` | planned | SPINE device model, node management, bindings and subscriptions. |
@@ -47,11 +47,11 @@ implementation (e.g. [eebus-go](https://github.com/enbility/eebus-go)) and excha
 
 - [x] EEBUS JSON encoding
 - [x] SHIP messages (Tables 13–25) and wire framing
-- [x] SKI parsing and formatting
+- [x] SKI and PIN parsing and formatting
 - [x] Connection state machine: CMI, Hello (with prolongation), Protocol handshake, PIN
-      verification (own PIN state `none`; PINs required by the peer supported), Access methods,
-      Close
-- [ ] Own PIN for this node (needs persistent brute-force penalties, SHIP TS 13.4.4.3.4)
+      verification, Access methods, Close
+- [x] PIN verification in both directions: the peer's PIN, and an optional PIN for this node
+      (required/optional, brute-force penalties that the application persists, SHIP TS 13.4.4.3.4)
 - [ ] Certificates: self-signed node certificate generation, SKI derivation (RFC 3280 method 1)
 - [ ] Transport: TLS 1.2 (`TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`) with SKI trust, WebSocket,
       mDNS announce/browse, reconnection

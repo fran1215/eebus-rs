@@ -30,12 +30,7 @@ impl Ski {
     /// Grouped upper-case form for display to users (SHIP TS 12.2), e.g.
     /// `1234 AAAA FFFF 1111 CCCC 3333 EEEE DDDD 9999 2222`.
     pub fn to_user_string(&self) -> String {
-        let hex = format!("{self:X}");
-        hex.as_bytes()
-            .chunks(4)
-            .map(|group| std::str::from_utf8(group).expect("hex digits are ASCII"))
-            .collect::<Vec<_>>()
-            .join(" ")
+        crate::group_by_four(&format!("{self:X}"))
     }
 }
 

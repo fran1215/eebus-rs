@@ -1,0 +1,5 @@
+{
+  "enabledPlugins": {
+    "effective-rust@effective-rust": true
+  }
+}
