@@ -184,16 +184,26 @@ cargo run -p eebus-ship-tokio --example qr_code -- ./pair-a pair-a.svg
 cargo run -p eebus-ship-tokio --example qr_code -- --text 'SHIP;SKI:...;ENDSHIP;'
 ```
 
-### Releasing
+### Branches and releases
 
-1. Set the new version in `[workspace.package]` and in the `eebus-*` entries of
-   `[workspace.dependencies]` in `Cargo.toml`.
-2. Move the entries under `## [Unreleased]` in `CHANGELOG.md` to a section for the version.
-3. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+Development happens on `dev`; `main` only receives releases, so it always matches the latest
+one. CI runs on pushes to both branches and on pull requests, and Dependabot proposes its updates
+against `dev`. Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/)
+(`feat(scope): ...`, `fix: ...`, `ci: ...`); the changelog is generated from them.
 
-The tag starts `.github/workflows/release.yml`: it checks that the tag matches the workspace
-version, runs the checks, creates the GitHub release with the changelog section as notes, and
-publishes the crates to crates.io if the repository has a `CARGO_REGISTRY_TOKEN` secret.
+To release, with [git-cliff](https://git-cliff.org/) installed (`cargo install git-cliff --locked`):
+
+1. On `dev`, run `scripts/prepare-release.sh 0.2.0`. It sets the version in `Cargo.toml`, writes the
+   version's section of `CHANGELOG.md` from the commits since the last release, grouped by type
+   (`cliff.toml`), and commits both. Add highlights to the section if you like and amend the commit.
+2. Push `dev` and open a pull request from `dev` to `main`; merge it once CI passes.
+3. Tag the merge on `main` and push the tag: `git tag -a v0.2.0 -m "eebus-rs 0.2.0"` and
+   `git push origin v0.2.0`.
+
+The tag starts `.github/workflows/release.yml`: it checks that the tagged commit is on `main` and
+matches the workspace version, runs the checks, creates the GitHub release with the changelog
+section as notes, and publishes the crates to crates.io if the repository has a
+`CARGO_REGISTRY_TOKEN` secret.
 
 ### Regenerating the SPINE model
 
