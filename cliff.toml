@@ -62,3 +62,12 @@ filter_commits = false
 tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+.*"
 topo_order = false
 sort_commits = "oldest"
+
+# The next version from the commits since the last release (`git cliff --bumped-version`):
+# a feature bumps the minor version, anything else the patch version. Below 1.0, a
+# breaking change bumps the minor version too (Cargo treats 0.x minors as breaking);
+# 1.0 is set by hand.
+[bump]
+features_always_bump_minor = true
+breaking_always_bump_major = false
+initial_tag = "v0.1.0"
