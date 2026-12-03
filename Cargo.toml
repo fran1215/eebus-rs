@@ -16,7 +16,6 @@ categories = ["network-programming", "embedded"]
 eebus-json = { path = "crates/eebus-json", version = "0.1.0" }
 eebus-ship = { path = "crates/eebus-ship", version = "0.1.0" }
 eebus-ship-tokio = { path = "crates/eebus-ship-tokio", version = "0.1.0" }
-eebus-tokio = { path = "crates/eebus-tokio", version = "0.1.0" }
 eebus-spine = { path = "crates/eebus-spine", version = "0.1.0" }
 eebus-spine-model = { path = "crates/eebus-spine-model", version = "0.1.0" }
 eebus-usecases = { path = "crates/eebus-usecases", version = "0.1.0" }
