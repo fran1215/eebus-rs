@@ -7,6 +7,10 @@
 //! connection closes. The application registers the SKIs it trusts, reads
 //! [`EebusEvent`]s, and works with the SPINE engine through [`EebusNode::spine`].
 //!
+//! Use case actors of [`eebus_usecases`] run in the same task: start the node with
+//! [`EebusNode::with_use_cases`], get their events as [`EebusEvent::UseCase`], and
+//! call them through [`EebusNode::use_cases`].
+//!
 //! # Example
 //!
 //! ```no_run
@@ -37,6 +41,8 @@
 //! ```
 #![forbid(unsafe_code)]
 
+use core::convert::Infallible;
+use core::fmt;
 use std::collections::HashMap;
 
 use eebus_ship::connection::{Event as ShipEvent, Restrictions};
@@ -46,6 +52,7 @@ use eebus_ship::{PROTOCOL_ID_SPINE, Ski};
 use eebus_ship_tokio::{NodeConfig, NodeError, NodeEvent, ShipNode, ShipSender};
 use eebus_spine::model::Datagram;
 use eebus_spine::{LocalDevice, Output, RemoteId, Spine, SpineConfig};
+use eebus_usecases::UseCase;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
 use tracing::debug;
@@ -61,10 +68,11 @@ pub struct EebusConfig {
     pub spine: SpineConfig,
 }
 
-/// Something that happened at an [`EebusNode`].
+/// Something that happened at an [`EebusNode`]; `E` is the event type of its use
+/// cases.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum EebusEvent {
+pub enum EebusEvent<E = Infallible> {
     /// A SHIP node event: discovery, registrations, renames. (Connections are
     /// reported as [`EebusEvent::Connected`] instead.)
     Ship(NodeEvent),
@@ -98,8 +106,10 @@ pub enum EebusEvent {
         /// Its id in the SPINE engine, if SPINE had started.
         remote: Option<RemoteId>,
     },
-    /// A SPINE event.
+    /// A SPINE event. Requests that a use case answered are not passed on.
     Spine(eebus_spine::Event),
+    /// An event of the use cases.
+    UseCase(E),
 }
 
 /// The node has stopped.
@@ -107,31 +117,57 @@ pub enum EebusEvent {
 #[error("the EEBUS node has stopped")]
 pub struct Stopped;
 
-type SpineJob = Box<dyn FnOnce(&mut Spine, std::time::Instant) + Send>;
+type Job<U> = Box<dyn FnOnce(&mut Spine, &mut U, std::time::Instant) + Send>;
 
-enum Command {
+enum Command<U> {
     Register(Ski),
     Unregister(Ski),
     SetEndpoint(Ski, Endpoint),
-    Spine(SpineJob),
+    Job(Job<U>),
 }
 
-/// An EEBUS node; see the [crate documentation](crate). Dropping it stops the node.
-#[derive(Debug)]
-pub struct EebusNode {
-    commands: mpsc::UnboundedSender<Command>,
-    events: mpsc::UnboundedReceiver<EebusEvent>,
+/// An EEBUS node with the use cases `U`; see the [crate documentation](crate).
+/// Dropping it stops the node.
+pub struct EebusNode<U: UseCase = ()> {
+    commands: mpsc::UnboundedSender<Command<U>>,
+    events: mpsc::UnboundedReceiver<EebusEvent<U::Event>>,
     ski: Ski,
     local_addr: core::net::SocketAddr,
 }
 
+impl<U: UseCase> fmt::Debug for EebusNode<U> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EebusNode")
+            .field("ski", &self.ski)
+            .field("local_addr", &self.local_addr)
+            .finish_non_exhaustive()
+    }
+}
+
 impl EebusNode {
-    /// Starts the node.
+    /// Starts the node without use cases: the application works with the SPINE
+    /// engine alone.
     ///
     /// # Errors
     ///
     /// As [`ShipNode::start`].
     pub async fn start(config: EebusConfig) -> Result<Self, NodeError> {
+        Self::with_use_cases(config, ()).await
+    }
+}
+
+impl<U> EebusNode<U>
+where
+    U: UseCase + Send + 'static,
+    U::Event: Send + 'static,
+{
+    /// Starts the node with use cases, e.g. a tuple of actors that were set up on
+    /// `config.device`.
+    ///
+    /// # Errors
+    ///
+    /// As [`ShipNode::start`].
+    pub async fn with_use_cases(config: EebusConfig, use_cases: U) -> Result<Self, NodeError> {
         let node = ShipNode::start(config.ship).await?;
         let ski = node.ski();
         let local_addr = node.local_addr();
@@ -141,6 +177,7 @@ impl EebusNode {
         let task = Task {
             node,
             spine: Spine::new(config.device, config.spine),
+            use_cases,
             connections: HashMap::new(),
             remotes: HashMap::new(),
             next_connection: 0,
@@ -158,6 +195,42 @@ impl EebusNode {
         })
     }
 
+    /// Runs `job` on the use cases and the SPINE engine (with the current time) and
+    /// returns its result; the messages it creates are sent right after.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] if the node has stopped.
+    pub async fn use_cases<R, F>(&self, job: F) -> Result<R, Stopped>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Spine, &mut U, std::time::Instant) -> R + Send + 'static,
+    {
+        let (reply, result) = oneshot::channel();
+        let job: Job<U> = Box::new(move |spine, use_cases, now| {
+            // The caller may have stopped waiting.
+            drop(reply.send(job(spine, use_cases, now)));
+        });
+        self.commands.send(Command::Job(job)).map_err(|_| Stopped)?;
+        result.await.map_err(|_| Stopped)
+    }
+
+    /// Runs `job` on the SPINE engine (with the current time) and returns its result;
+    /// the messages it creates are sent right after.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped`] if the node has stopped.
+    pub async fn spine<R, F>(&self, job: F) -> Result<R, Stopped>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Spine, std::time::Instant) -> R + Send + 'static,
+    {
+        self.use_cases(move |spine, _, now| job(spine, now)).await
+    }
+}
+
+impl<U: UseCase> EebusNode<U> {
     /// The SKI of this node.
     #[must_use]
     pub const fn ski(&self) -> Ski {
@@ -171,7 +244,7 @@ impl EebusNode {
     }
 
     /// The next event; `None` once the node stopped.
-    pub async fn next_event(&mut self) -> Option<EebusEvent> {
+    pub async fn next_event(&mut self) -> Option<EebusEvent<U::Event>> {
         self.events.recv().await
     }
 
@@ -191,29 +264,7 @@ impl EebusNode {
         self.send(Command::SetEndpoint(ski, endpoint));
     }
 
-    /// Runs `job` on the SPINE engine (with the current time) and returns its result;
-    /// the messages it creates are sent right after.
-    ///
-    /// # Errors
-    ///
-    /// [`Stopped`] if the node has stopped.
-    pub async fn spine<R, F>(&self, job: F) -> Result<R, Stopped>
-    where
-        R: Send + 'static,
-        F: FnOnce(&mut Spine, std::time::Instant) -> R + Send + 'static,
-    {
-        let (reply, result) = oneshot::channel();
-        let job: SpineJob = Box::new(move |spine, now| {
-            // The caller may have stopped waiting.
-            drop(reply.send(job(spine, now)));
-        });
-        self.commands
-            .send(Command::Spine(job))
-            .map_err(|_| Stopped)?;
-        result.await.map_err(|_| Stopped)
-    }
-
-    fn send(&self, command: Command) {
+    fn send(&self, command: Command<U>) {
         if self.commands.send(command).is_err() {
             debug!("the EEBUS node has stopped");
         }
@@ -226,25 +277,31 @@ struct Connection {
     remote: Option<RemoteId>,
 }
 
-struct Task {
+struct Task<U: UseCase> {
     node: ShipNode,
     spine: Spine,
+    use_cases: U,
     /// SHIP connections by a local number.
     connections: HashMap<u64, Connection>,
     /// SPINE remotes and their connection.
     remotes: HashMap<RemoteId, u64>,
     next_connection: u64,
-    commands: mpsc::UnboundedReceiver<Command>,
+    commands: mpsc::UnboundedReceiver<Command<U>>,
     connection_events: mpsc::UnboundedSender<(u64, ShipEvent)>,
     connection_rx: mpsc::UnboundedReceiver<(u64, ShipEvent)>,
-    events: mpsc::UnboundedSender<EebusEvent>,
+    events: mpsc::UnboundedSender<EebusEvent<U::Event>>,
 }
 
-impl Task {
+impl<U: UseCase> Task<U> {
     async fn run(mut self) {
+        self.use_cases.start(&mut self.spine, now());
         loop {
             self.flush().await;
-            let timeout = self.spine.poll_timeout().map(Instant::from_std);
+            let timeout = [self.spine.poll_timeout(), self.use_cases.poll_timeout()]
+                .into_iter()
+                .flatten()
+                .min()
+                .map(Instant::from_std);
             tokio::select! {
                 event = self.node.next_event() => match event {
                     Some(event) => self.node_event(event),
@@ -255,23 +312,27 @@ impl Task {
                     Some(command) => self.command(command),
                     None => return,
                 },
-                () = sleep_until_some(timeout) => self.spine.handle_timeout(now()),
+                () = sleep_until_some(timeout) => {
+                    let now = now();
+                    self.spine.handle_timeout(now);
+                    self.use_cases.handle_timeout(&mut self.spine, now);
+                }
             }
         }
     }
 
-    fn emit(&self, event: EebusEvent) {
+    fn emit(&self, event: EebusEvent<U::Event>) {
         if self.events.send(event).is_err() {
             debug!("the application no longer reads EEBUS events");
         }
     }
 
-    fn command(&mut self, command: Command) {
+    fn command(&mut self, command: Command<U>) {
         match command {
             Command::Register(ski) => self.node.register(ski),
             Command::Unregister(ski) => self.node.unregister(ski),
             Command::SetEndpoint(ski, endpoint) => self.node.set_endpoint(ski, endpoint),
-            Command::Spine(job) => job(&mut self.spine, now()),
+            Command::Job(job) => job(&mut self.spine, &mut self.use_cases, now()),
         }
     }
 
@@ -345,7 +406,8 @@ impl Task {
         }
     }
 
-    /// Sends the datagrams of the SPINE engine, in order, and passes on its events.
+    /// Sends the datagrams of the SPINE engine, in order, lets the use cases handle
+    /// its events and passes them on.
     async fn flush(&mut self) {
         while let Some(output) = self.spine.poll_output() {
             match output {
@@ -378,9 +440,18 @@ impl Task {
                     if let eebus_spine::Event::AddressConflict(remote) = &event {
                         self.close(*remote);
                     }
-                    self.emit(EebusEvent::Spine(event));
+                    let flow = self.use_cases.handle_event(&mut self.spine, &event, now());
+                    if flow.is_continue() {
+                        self.emit(EebusEvent::Spine(event));
+                    }
                 }
             }
+            while let Some(event) = self.use_cases.poll_event() {
+                self.emit(EebusEvent::UseCase(event));
+            }
+        }
+        while let Some(event) = self.use_cases.poll_event() {
+            self.emit(EebusEvent::UseCase(event));
         }
     }
 

@@ -15,7 +15,7 @@ use eebus_spine_model::{
 
 use crate::{
     DeviceError, ErrorNumber, FeatureAddress, LocalDevice, LocalEntity, RemoteDevice,
-    SPECIFICATION_VERSION, empty_function, function_of,
+    SPECIFICATION_VERSION, empty_function, function_of, restricted,
 };
 
 /// SPINE TS 5.2.5.3: `defaultMaxResponseDelay`.
@@ -91,7 +91,10 @@ pub enum Event {
     Discovered(RemoteId),
     /// The use cases of a remote device arrived or changed.
     UseCases(RemoteId),
-    /// Reply to a read sent with [`Spine::read`].
+    /// A remote device is no longer connected ([`Spine::disconnected`]).
+    Disconnected(RemoteId),
+    /// Reply to a read sent with [`Spine::read`]. The data is also kept in
+    /// [`RemoteFeature::data`](crate::RemoteFeature::data).
     Reply {
         /// The device that replied.
         remote: RemoteId,
@@ -104,7 +107,8 @@ pub enum Event {
         /// The function data.
         data: Box<DataChoiceGroup>,
     },
-    /// A server feature notified data, usually because of a subscription.
+    /// A server feature notified data, usually because of a subscription. The full
+    /// data after the change is in [`RemoteFeature::data`](crate::RemoteFeature::data).
     Notify {
         /// The notifying device.
         remote: RemoteId,
@@ -112,10 +116,11 @@ pub enum Event {
         from: FeatureAddress,
         /// The local feature it was sent to.
         to: FeatureAddress,
-        /// The function data.
+        /// The function data as sent.
         data: Box<DataChoiceGroup>,
-        /// Only changed parts are included (`cmdControl` `partial`).
-        partial: bool,
+        /// Only changes were sent: a restricted exchange with `partial` or `delete`
+        /// filters (SPINE TS 5.3.4).
+        restricted: bool,
     },
     /// The result (acknowledgement) of a request sent by this node.
     Result {
@@ -143,7 +148,7 @@ pub enum Event {
         /// The data to write.
         data: Box<DataChoiceGroup>,
         /// Restrictions (`partial` or `delete` with selectors, SPINE TS 5.3.4); empty
-        /// for a full write.
+        /// for a full write. [`restricted::apply_filters`] computes the full data.
         filters: Vec<FilterType>,
     },
     /// A call the engine does not handle itself: answer with [`Spine::respond`].
@@ -345,8 +350,10 @@ impl Spine {
     /// A remote device is no longer connected. Its subscriptions and bindings are
     /// kept (SPINE TS 7.3.1, 7.4.1); requests to it are forgotten.
     pub fn disconnected(&mut self, remote: RemoteId) {
-        self.remotes.remove(&remote);
-        self.pending.retain(|_, (id, _, _)| *id != remote);
+        if self.remotes.remove(&remote).is_some() {
+            self.pending.retain(|_, (id, _, _)| *id != remote);
+            self.emit(Event::Disconnected(remote));
+        }
     }
 
     /// Processes expired timers.
@@ -457,7 +464,7 @@ impl Spine {
             local,
             server,
             CmdClassifierType::Read,
-            data,
+            cmd(data),
             Pending::Read,
             now,
         )
@@ -477,13 +484,43 @@ impl Spine {
         data: DataChoiceGroup,
         now: Instant,
     ) -> Result<u64, RequestError> {
+        self.write_restricted(remote, local, server, data, Vec::new(), now)
+    }
+
+    /// Writes changes to a remote server feature with `partial` or `delete` filters
+    /// (SPINE TS 5.3.4, see [`restricted`]), asking for an acknowledgement. The
+    /// server must permit partial writes of the function.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestError::UnknownRemote`], [`RequestError::UnknownFeature`].
+    pub fn write_restricted(
+        &mut self,
+        remote: RemoteId,
+        local: &FeatureAddress,
+        server: &FeatureAddress,
+        data: DataChoiceGroup,
+        filters: Vec<FilterType>,
+        now: Instant,
+    ) -> Result<u64, RequestError> {
+        let cmd = if filters.is_empty() {
+            cmd(data)
+        } else {
+            // SPINE TS 5.3.4: a cmd with filters names its function.
+            CmdType {
+                function: Some(function_of(&data)),
+                filter: filters,
+                data: Some(data),
+                ..CmdType::default()
+            }
+        };
         let pending = Pending::Acknowledgement;
         self.request(
             remote,
             local,
             server,
             CmdClassifierType::Write,
-            data,
+            cmd,
             pending,
             now,
         )
@@ -508,7 +545,7 @@ impl Spine {
             local,
             server,
             CmdClassifierType::Call,
-            data,
+            cmd(data),
             pending,
             now,
         )
@@ -559,7 +596,7 @@ impl Spine {
             &node_management,
             &node_management,
             read,
-            data,
+            cmd(data),
             pending,
             now,
         )
@@ -576,7 +613,7 @@ impl Spine {
         local: &FeatureAddress,
         server: &FeatureAddress,
         classifier: CmdClassifierType,
-        data: DataChoiceGroup,
+        cmd: CmdType,
         pending: Pending,
         now: Instant,
     ) -> Result<u64, RequestError> {
@@ -600,7 +637,7 @@ impl Spine {
                 source: local.clone(),
                 destination: server.clone(),
                 classifier,
-                cmd: cmd(data),
+                cmd,
                 reference: None,
                 ack,
             },
@@ -749,7 +786,7 @@ impl Spine {
         &mut self,
         request: &Request,
         reference: Option<u64>,
-        cmd: CmdType,
+        mut cmd: CmdType,
         now: Instant,
     ) {
         // SPINE TS 5.2.4: a reply is acknowledged as received.
@@ -763,7 +800,7 @@ impl Spine {
             })
             .and_then(|counter| self.pending.remove(&counter))
             .map(|(_, _, pending)| pending);
-        let Some(data) = cmd.data else {
+        let Some(data) = cmd_data(&mut cmd) else {
             return;
         };
         #[expect(
@@ -787,6 +824,7 @@ impl Spine {
                 self.emit(Event::UseCases(remote));
             }
             data => {
+                self.store(remote, &request.source, &data, &cmd.filter);
                 if let Some(request_counter) = reference {
                     self.emit(Event::Reply {
                         remote,
@@ -810,16 +848,11 @@ impl Spine {
         drop(self.subscribe(remote, &node_management, &server, now));
     }
 
-    fn notify_received(&mut self, request: &Request, cmd: CmdType) {
+    fn notify_received(&mut self, request: &Request, mut cmd: CmdType) {
         self.acknowledge(request, ErrorNumber::NoError, None);
-        let partial = cmd.filter.iter().any(|filter| {
-            filter
-                .cmd_control
-                .as_ref()
-                .is_some_and(|control| control.partial.is_some())
-        });
+        let partial = restricted::is_restricted(&cmd.filter);
         let remote = request.remote;
-        let Some(data) = cmd.data else {
+        let Some(data) = cmd_data(&mut cmd) else {
             return;
         };
         #[expect(
@@ -843,18 +876,21 @@ impl Spine {
                 }
                 self.emit(Event::UseCases(remote));
             }
-            data => self.emit(Event::Notify {
-                remote,
-                from: request.source.clone(),
-                to: request.destination.clone(),
-                data: Box::new(data),
-                partial,
-            }),
+            data => {
+                self.store(remote, &request.source, &data, &cmd.filter);
+                self.emit(Event::Notify {
+                    remote,
+                    from: request.source.clone(),
+                    to: request.destination.clone(),
+                    data: Box::new(data),
+                    restricted: partial,
+                });
+            }
         }
     }
 
-    fn write_received(&mut self, request: Request, cmd: CmdType) {
-        let Some(data) = cmd.data else {
+    fn write_received(&mut self, request: Request, mut cmd: CmdType) {
+        let Some(data) = cmd_data(&mut cmd) else {
             return self.acknowledge(&request, ErrorNumber::CommandNotSupported, None);
         };
         let function = function_of(&data);
@@ -870,8 +906,7 @@ impl Spine {
         else {
             return self.acknowledge(&request, ErrorNumber::CommandNotSupported, None);
         };
-        let restricted = cmd.filter.iter().any(|filter| filter.cmd_control.is_some());
-        if restricted && !operations.write.allows_partial() {
+        if restricted::is_restricted(&cmd.filter) && !operations.write.allows_partial() {
             let error = ErrorNumber::RestrictedFunctionExchangeCombinationNotSupported;
             return self.acknowledge(&request, error, None);
         }
@@ -951,6 +986,31 @@ impl Spine {
             error,
             description,
         });
+    }
+
+    /// Keeps received function data of a remote server feature, applying restricted
+    /// exchanges to what was received before.
+    fn store(
+        &mut self,
+        remote: RemoteId,
+        server: &FeatureAddress,
+        data: &DataChoiceGroup,
+        filters: &[FilterType],
+    ) {
+        let Some(feature) = self
+            .remotes
+            .get_mut(&remote)
+            .and_then(|state| state.device.feature_mut(server))
+        else {
+            return;
+        };
+        let function = function_of(data);
+        // Data that does not fit is not kept; the event still reports it.
+        if let Ok(merged) =
+            restricted::apply_filters(&function, feature.data.get(&function), Some(data), filters)
+        {
+            feature.data.insert(function, merged);
+        }
     }
 
     // --- Sending ------------------------------------------------------------------
@@ -1077,6 +1137,14 @@ impl Spine {
             .and_then(|state| state.device.address.clone());
         FeatureAddress::node_management(device)
     }
+}
+
+/// The data of a received cmd. A restricted exchange may name its function without
+/// data, e.g. a delete: that is its empty instance.
+fn cmd_data(cmd: &mut CmdType) -> Option<DataChoiceGroup> {
+    cmd.data
+        .take()
+        .or_else(|| cmd.function.as_ref().and_then(empty_function))
 }
 
 /// A full function exchange `cmd`.

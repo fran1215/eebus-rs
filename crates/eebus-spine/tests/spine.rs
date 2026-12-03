@@ -343,7 +343,7 @@ fn subscribers_are_notified_of_changes() {
             from: evse_feature(1),
             to: cem_feature(1),
             data: Box::new(measurement(231)),
-            partial: false,
+            restricted: false,
         }]
     );
 

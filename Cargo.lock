@@ -138,6 +138,7 @@ version = "0.1.0"
 dependencies = [
  "eebus-json",
  "eebus-spine-model",
+ "serde",
  "serde_json",
  "thiserror",
 ]
@@ -159,10 +160,20 @@ dependencies = [
  "eebus-ship",
  "eebus-ship-tokio",
  "eebus-spine",
+ "eebus-usecases",
  "serde_json",
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "eebus-usecases"
+version = "0.1.0"
+dependencies = [
+ "eebus-json",
+ "eebus-spine",
+ "thiserror",
 ]
 
 [[package]]

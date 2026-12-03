@@ -5,15 +5,16 @@ use alloc::collections::BTreeMap;
 use core::time::Duration;
 
 use eebus_spine_model::{
-    DeviceTypeType, EntityTypeType, FeatureSpecificUsageType, FeatureTypeType, FunctionType,
-    NetworkManagementDeviceDescriptionDataType, NetworkManagementEntityDescriptionDataType,
-    NetworkManagementFeatureDescriptionDataType, NetworkManagementFeatureSetType,
-    NetworkManagementStateChangeType, NodeManagementDetailedDiscoveryDataType, RoleType,
-    UseCaseInformationDataType,
+    DataChoiceGroup, DeviceTypeType, EntityTypeType, FeatureSpecificUsageType, FeatureTypeType,
+    FunctionType, NetworkManagementDeviceDescriptionDataType,
+    NetworkManagementEntityDescriptionDataType, NetworkManagementFeatureDescriptionDataType,
+    NetworkManagementFeatureSetType, NetworkManagementStateChangeType,
+    NodeManagementDetailedDiscoveryDataType, RoleType, UseCaseInformationDataType,
 };
 
 use crate::FeatureAddress;
-use crate::function::{Operations, parse_duration};
+use crate::function::Operations;
+use crate::time::parse_duration;
 
 /// A feature of a remote device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +31,17 @@ pub struct RemoteFeature {
     pub max_response_delay: Option<Duration>,
     /// Free text description.
     pub description: Option<String>,
+    /// The function data last received from the device in replies and notifications,
+    /// with restricted exchanges applied (SPINE TS 5.3.4).
+    pub data: BTreeMap<FunctionType, DataChoiceGroup>,
+}
+
+impl RemoteFeature {
+    /// The data of `function`, if received.
+    #[must_use]
+    pub fn data(&self, function: &FunctionType) -> Option<&DataChoiceGroup> {
+        self.data.get(function)
+    }
 }
 
 /// An entity of a remote device.
@@ -68,6 +80,14 @@ impl RemoteDevice {
             .get(&address.feature)
     }
 
+    /// The feature at `address`, for changes.
+    pub(crate) fn feature_mut(&mut self, address: &FeatureAddress) -> Option<&mut RemoteFeature> {
+        self.entities
+            .get_mut(&address.entity)?
+            .features
+            .get_mut(&address.feature)
+    }
+
     /// All features with their full addresses.
     pub fn features(&self) -> impl Iterator<Item = (FeatureAddress, &RemoteFeature)> {
         self.entities.iter().flat_map(move |(entity, remote)| {
@@ -97,10 +117,22 @@ impl RemoteDevice {
             .map(|(address, _)| address)
     }
 
-    /// Replaces everything with a full detailed discovery (reply or full notify).
+    /// Replaces everything with a full detailed discovery (reply or full notify),
+    /// keeping the data of features that still exist.
     pub(crate) fn replace(&mut self, data: &NodeManagementDetailedDiscoveryDataType) {
-        self.entities.clear();
+        let mut previous = core::mem::take(&mut self.entities);
         self.apply(data, false);
+        for (entity, remote) in &mut self.entities {
+            for (address, feature) in &mut remote.features {
+                if let Some(old) = previous
+                    .get_mut(entity)
+                    .and_then(|old| old.features.get_mut(address))
+                    .filter(|old| old.feature_type == feature.feature_type)
+                {
+                    feature.data = core::mem::take(&mut old.data);
+                }
+            }
+        }
     }
 
     /// Applies a detailed discovery; with `changes`, entities and features carry
@@ -214,6 +246,13 @@ impl RemoteDevice {
                 Some((function, operations))
             })
             .collect();
+        // A changed description keeps the data received so far.
+        let data = entity
+            .features
+            .remove(&address.feature)
+            .filter(|old| old.feature_type == description.feature_type)
+            .map(|old| old.data)
+            .unwrap_or_default();
         entity.features.insert(
             address.feature,
             RemoteFeature {
@@ -226,6 +265,7 @@ impl RemoteDevice {
                     .as_deref()
                     .and_then(parse_duration),
                 description: description.description.clone(),
+                data,
             },
         );
     }

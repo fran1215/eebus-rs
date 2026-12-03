@@ -1,7 +1,5 @@
 //! SPINE functions: the data of a feature, and the operations allowed on it.
 
-use core::time::Duration;
-
 use eebus_spine_model::{
     DataChoiceGroup, ElementTagType, FunctionType, PossibleOperationsReadType,
     PossibleOperationsType, PossibleOperationsWriteType,
@@ -128,31 +126,6 @@ impl From<&PossibleOperationsType> for Operations {
     }
 }
 
-/// Parses an `xs:duration` without years and months, e.g. `PT10S` or `P1DT2H`, as
-/// used for `maxResponseDelay`.
-#[must_use]
-pub fn parse_duration(text: &str) -> Option<Duration> {
-    let text = text.strip_prefix('P')?;
-    let (date, time) = text.split_once('T').unwrap_or((text, ""));
-    let mut seconds = 0.0;
-    for (part, units) in [
-        (date, &[('D', 86_400.0)][..]),
-        (time, &[('H', 3_600.0), ('M', 60.0), ('S', 1.0)][..]),
-    ] {
-        let mut rest = part;
-        for (unit, factor) in units {
-            if let Some((number, tail)) = rest.split_once(*unit) {
-                seconds += number.parse::<f64>().ok()? * factor;
-                rest = tail;
-            }
-        }
-        if !rest.is_empty() {
-            return None;
-        }
-    }
-    Duration::try_from_secs_f64(seconds).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use eebus_spine_model::{NodeManagementDetailedDiscoveryDataType, ResultDataType};
@@ -184,17 +157,5 @@ mod tests {
         };
         let wire = PossibleOperationsType::from(operations);
         assert_eq!(Operations::from(&wire), operations);
-    }
-
-    #[test]
-    fn parses_durations() {
-        assert_eq!(parse_duration("PT10S"), Some(Duration::from_secs(10)));
-        assert_eq!(
-            parse_duration("PT1M30.5S"),
-            Some(Duration::from_millis(90_500))
-        );
-        assert_eq!(parse_duration("P1DT2H"), Some(Duration::from_secs(93_600)));
-        assert_eq!(parse_duration("10S"), None);
-        assert_eq!(parse_duration("PT10X"), None);
     }
 }

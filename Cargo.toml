@@ -19,6 +19,7 @@ eebus-ship-tokio = { path = "crates/eebus-ship-tokio" }
 eebus-tokio = { path = "crates/eebus-tokio" }
 eebus-spine = { path = "crates/eebus-spine" }
 eebus-spine-model = { path = "crates/eebus-spine-model" }
+eebus-usecases = { path = "crates/eebus-usecases" }
 
 serde = { version = "1", features = ["derive"] }
 # `preserve_order`: XSD sequences are ordered, so object members must keep declaration order.

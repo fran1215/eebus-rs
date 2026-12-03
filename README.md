@@ -3,8 +3,8 @@
 A Rust implementation of the [EEBUS](https://www.eebus.org) protocol stack: **SHIP** (Smart Home IP,
 the secure transport) and **SPINE** (the device/feature data model and datagram protocol).
 
-> **Status:** early development. SHIP and the SPINE protocol work end to end and have been tested
-> against eebus-go; use cases are next. APIs will change.
+> **Status:** early development. SHIP, the SPINE protocol and the first use cases (LPC and MPC)
+> work end to end and have been tested against eebus-go. APIs will change.
 
 ## Design
 
@@ -15,10 +15,12 @@ logic testable without a network and portable to other runtimes or embedded targ
 ESP32 with esp-idf) later.
 
 ```text
-            application / use cases (LPC, MPC, ...)
+                     application
                           │
+  eebus-usecases ──── use case actors: LPC (Energy Guard, Controllable
+      │               System), MPC (Monitoring Appliance, Monitored Unit)  (sans-IO)
   eebus-spine ─────── devices, entities, features, node management,
-      │               bindings, subscriptions            (sans-IO)
+      │               bindings, subscriptions, partial updates  (sans-IO)
   eebus-spine-model ─ SPINE data types generated from the official XSDs
                           │  SPINE datagram as SHIP `data` payload, protocolId "ee1.0"
   eebus-ship ──────── SHIP messages + connection state machines  (sans-IO)
@@ -36,8 +38,9 @@ ESP32 with esp-idf) later.
 | [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI and PIN types, TXT records, the connection state machine (CMI → Hello → handshake → PIN → data exchange → close) and the connection policy of a node (`Peers`). |
 | [`eebus-ship-tokio`](crates/eebus-ship-tokio) | ✅ usable | SHIP over the network: `ShipNode` (connection management), node identity (certificate, SKI), TLS 1.2 with OpenSSL, WebSocket, keepalive, mDNS announce/browse. |
 | [`eebus-spine-model`](crates/eebus-spine-model) | ✅ generated | All SPINE 1.3.0 data types (datagram, commands, every function), generated from the XSDs. |
-| [`eebus-spine`](crates/eebus-spine) | ✅ sans-IO core | SPINE engine: local device model, detailed and use case discovery, message counters and results, subscriptions, bindings, write approval. |
-| [`eebus-tokio`](crates/eebus-tokio) | ✅ usable | `EebusNode`: SPINE over SHIP connections, the full stack for applications. |
+| [`eebus-spine`](crates/eebus-spine) | ✅ sans-IO core | SPINE engine: local device model, detailed and use case discovery, message counters and results, subscriptions, bindings, write approval, restricted function exchange (partial and delete), the data received from remote devices. |
+| [`eebus-usecases`](crates/eebus-usecases) | 🚧 LPC, MPC | Use case actors on top of the engine: Limitation of Power Consumption (Energy Guard; Controllable System with the full state machine and failsafe handling) and Monitoring of Power Consumption (Monitoring Appliance, Monitored Unit). |
+| [`eebus-tokio`](crates/eebus-tokio) | ✅ usable | `EebusNode`: SPINE over SHIP connections with the use cases, the full stack for applications. |
 | [`spine-codegen`](tools/spine-codegen) | tool | Generates `eebus-spine-model` from the XSDs (not published). |
 
 ## Roadmap
@@ -73,10 +76,23 @@ implementation (e.g. [eebus-go](https://github.com/enbility/eebus-go)) and excha
       notifications, bindings, destination list
 - [x] `EebusNode`: SPINE over SHIP; tested against eebus-go (discovery and use cases in both
       directions, NodeManagement subscriptions)
-- [ ] Restricted function exchange helpers (partial reads/writes, selectors; SPINE TS 5.3.4)
+- [x] Restricted function exchange (SPINE TS 5.3.4): partial and delete writes and notifications
+      with selectors and elements, applied to any list function; partial reads are answered in
+      full, as the specification permits
 - [ ] Persistence hooks for subscriptions and bindings
 
-**Milestone 3: Use cases.** The first actors and use cases on top of SPINE (to be chosen).
+**Milestone 3: Use cases.** Actors that applications combine on one device (`UseCase` trait,
+tuples of actors), driven by the engine's events and timers.
+
+- [x] Limitation of Power Consumption (LPC) 1.0.0: Energy Guard and Controllable System, with
+      the CS state machine (init, limited, unlimited/controlled, failsafe, unlimited/autonomous),
+      heartbeats, failsafe values and nominal maximum, following the LPC test specification 1.0.1
+- [x] Monitoring of Power Consumption (MPC) 1.0.0: Monitoring Appliance and Monitored Unit, all
+      five scenarios
+- [x] Tested against eebus-go v0.7.0: our EG with its `hems` (CS), our CS with its `controlbox`
+      (EG), our MU with its MPC Monitoring Appliance
+- [ ] More use cases: Limitation of Power Production (LPP), Monitoring of Grid Connection Point
+      (MGCP), e-mobility (EVCC, EVCEM, OPEV, OSCEV, ...)
 
 ## Specifications
 
@@ -119,6 +135,19 @@ go run ./cmd/hems 4712 <ship_node SKI> hems.crt hems.key   # in eebus-go
 
 Both sides find each other via mDNS and connect; whichever connects first wins, and a double
 connection is resolved as SHIP TS 12.2.2 describes.
+
+`crates/eebus-tokio/examples/lpc.rs` runs the LPC and MPC actors: `eg` is a control box (Energy
+Guard and Monitoring Appliance) that limits every Controllable System it finds, `cs` a heat pump
+(Controllable System and Monitored Unit) that accepts limits and reports its power. Pair `eg` with
+eebus-go's `cmd/hems`, and `cs` with its `cmd/controlbox`:
+
+```sh
+cargo run -p eebus-tokio --example lpc -- eg 4711 ./lpc-node <hems SKI>
+go run ./cmd/hems 4712 <lpc SKI> hems.crt hems.key               # in eebus-go
+
+cargo run -p eebus-tokio --example lpc -- cs 4711 ./lpc-node <controlbox SKI>
+go run ./cmd/controlbox 4713 <lpc SKI> controlbox.crt controlbox.key
+```
 
 ### Regenerating the SPINE model
 

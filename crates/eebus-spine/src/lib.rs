@@ -17,12 +17,14 @@
 //! The engine implements the message counters, classifiers and acknowledgements
 //! (SPINE TS 5.2), the detailed and use case discovery with runtime changes (7.1, 7.5),
 //! subscriptions with notifications (7.4), bindings (7.3) and the destination list of
-//! a simple device (7.2). Writes to local functions need the application's approval
-//! ([`Event::WriteRequest`]), because use cases define which values are acceptable.
-//! Restricted function exchange (partial reads and writes, SPINE TS 5.3.4) is passed
-//! to the application with its filters; reads are answered with the full function, as
-//! SPINE TS 7.1.1.5.5 permits. Forwarding for other devices (enhanced communication
-//! mode, 6.2) is not implemented.
+//! a simple device (7.2). The data that remote server features send in replies and
+//! notifications is kept per feature ([`RemoteFeature::data`]), with restricted
+//! exchanges (`partial` and `delete` filters, SPINE TS 5.3.4) applied; [`restricted`]
+//! does the same for any function data. Writes to local functions need the
+//! application's approval ([`Event::WriteRequest`]), because use cases define which
+//! values are acceptable; [`Spine::write_restricted`] sends changes only. Partial reads
+//! are answered with the full function, as SPINE TS 7.1.1.5.5 permits. Forwarding for
+//! other devices (enhanced communication mode, 6.2) is not implemented.
 //!
 //! # Example
 //!
@@ -57,8 +59,10 @@ mod address;
 mod device;
 mod function;
 mod remote;
+pub mod restricted;
 mod result;
 mod spine;
+mod time;
 
 pub use address::{
     FeatureAddress, IncompleteAddress, NODE_MANAGEMENT_ENTITY, NODE_MANAGEMENT_FEATURE,
@@ -67,10 +71,11 @@ pub use device::{
     BindingPolicy, DeviceError, LocalDevice, LocalEntity, LocalFeature, LocalFunction,
 };
 pub use eebus_spine_model as model;
-pub use function::{Access, Operations, empty_function, function_of, parse_duration};
+pub use function::{Access, Operations, empty_function, function_of};
 pub use remote::{RemoteDevice, RemoteEntity, RemoteFeature};
 pub use result::ErrorNumber;
 pub use spine::{Event, Output, Relation, RemoteId, Request, RequestError, Spine, SpineConfig};
+pub use time::{format_date_time, format_duration, parse_date_time, parse_duration};
 
 /// The SPINE specification version this implementation follows.
 pub const SPECIFICATION_VERSION: &str = "1.3.0";

@@ -194,7 +194,7 @@ impl Spine {
             &local,
             &server,
             CmdClassifierType::Call,
-            data,
+            super::cmd(data),
             pending,
             now,
         )

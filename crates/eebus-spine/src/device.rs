@@ -144,6 +144,24 @@ impl LocalEntity {
         self
     }
 
+    /// The address of the first feature of `feature_type` with `role`.
+    #[must_use]
+    pub fn find_feature(&self, feature_type: &FeatureTypeType, role: RoleType) -> Option<u32> {
+        self.features
+            .iter()
+            .find(|(_, feature)| feature.feature_type == *feature_type && feature.role == role)
+            .map(|(address, _)| *address)
+    }
+
+    /// Adds `feature` at the lowest free address from 1, which it returns.
+    pub fn add_feature(&mut self, feature: LocalFeature) -> u32 {
+        let address = (1..=u32::MAX)
+            .find(|address| !self.features.contains_key(address))
+            .unwrap_or(0);
+        self.features.insert(address, feature);
+        address
+    }
+
     /// Detailed discovery information of the entity at `address` of `device`.
     #[must_use]
     pub fn information(
@@ -316,6 +334,11 @@ impl LocalDevice {
     #[must_use]
     pub fn entity(&self, address: &[u32]) -> Option<&LocalEntity> {
         self.entities.get(address)
+    }
+
+    /// The entity at `address`, for changes.
+    pub fn entity_mut(&mut self, address: &[u32]) -> Option<&mut LocalEntity> {
+        self.entities.get_mut(address)
     }
 
     /// All entities by address, in address order.
