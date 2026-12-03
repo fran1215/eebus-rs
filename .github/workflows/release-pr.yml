@@ -1,0 +1,66 @@
+# Turns a pull request from dev to main into a release pull request: on every push to it,
+# scripts/prepare-release.sh works out from the conventional commits whether there is
+# something to release and which version it is, and commits the version and its
+# changelog section to dev. Merging the pull request releases that version
+# (release.yml).
+name: Release PR
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare the release
+    # Only for dev, and not for pull requests from forks.
+    if: github.head_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: dev
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+      - name: Work out the release
+        id: prepare
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          scripts/prepare-release.sh | tee prepare.log
+          tail -n 1 prepare.log >> "$GITHUB_OUTPUT"
+      - name: Commit the release to dev
+        if: steps.prepare.outputs.version != ''
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/dev)" ]; then
+            git push origin HEAD:dev
+            # A commit pushed with the workflow's token starts no workflow, so the
+            # checks of the pull request are run on it explicitly.
+            gh workflow run ci.yml --ref dev
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -f title="Release v$VERSION" > /dev/null
+          echo "::notice::Merging this pull request releases v$VERSION."
+      - name: Nothing to release
+        if: steps.prepare.outputs.version == ''
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -f title="Merge dev (no release)" > /dev/null
+          echo "::notice::No features, fixes or dependency updates since the last release: merging releases nothing."

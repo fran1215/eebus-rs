@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="eebus-rs: the EEBUS protocol stack for Rust">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a1626"/>
+      <stop offset="1" stop-color="#12304d"/>
+    </linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12304d"/>
+      <stop offset="1" stop-color="#0a1626"/>
+    </linearGradient>
+    <linearGradient id="grid" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2dd4bf"/>
+      <stop offset="1" stop-color="#a3e635"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdba74"/>
+      <stop offset="1" stop-color="#f97316"/>
+    </linearGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.6" fill="#94a3b8"/>
+    </pattern>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2dd4bf" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <clipPath id="frame"><rect width="1280" height="640"/></clipPath>
+  <g clip-path="url(#frame)">
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#dots)" opacity="0.10"/>
+  <g fill="none" stroke="#5eead4" stroke-opacity="0.05" stroke-width="2">
+    <polygon points="172.3,-40.0 250.3,5.0 250.3,95.0 172.3,140.0 94.4,95.0 94.4,5.0"/>
+    <polygon points="328.2,-40.0 406.2,5.0 406.2,95.0 328.2,140.0 250.3,95.0 250.3,5.0"/>
+    <polygon points="484.1,-40.0 562.1,5.0 562.1,95.0 484.1,140.0 406.2,95.0 406.2,5.0"/>
+    <polygon points="640.0,-40.0 717.9,5.0 717.9,95.0 640.0,140.0 562.1,95.0 562.1,5.0"/>
+    <polygon points="795.9,-40.0 873.8,5.0 873.8,95.0 795.9,140.0 717.9,95.0 717.9,5.0"/>
+    <polygon points="951.8,-40.0 1029.7,5.0 1029.7,95.0 951.8,140.0 873.8,95.0 873.8,5.0"/>
+    <polygon points="1107.7,-40.0 1185.6,5.0 1185.6,95.0 1107.7,140.0 1029.7,95.0 1029.7,5.0"/>
+    <polygon points="250.3,95.0 328.2,140.0 328.2,230.0 250.3,275.0 172.3,230.0 172.3,140.0"/>
+    <polygon points="406.2,95.0 484.1,140.0 484.1,230.0 406.2,275.0 328.2,230.0 328.2,140.0"/>
+    <polygon points="562.1,95.0 640.0,140.0 640.0,230.0 562.1,275.0 484.1,230.0 484.1,140.0"/>
+    <polygon points="717.9,95.0 795.9,140.0 795.9,230.0 717.9,275.0 640.0,230.0 640.0,140.0"/>
+    <polygon points="873.8,95.0 951.8,140.0 951.8,230.0 873.8,275.0 795.9,230.0 795.9,140.0"/>
+    <polygon points="1029.7,95.0 1107.7,140.0 1107.7,230.0 1029.7,275.0 951.8,230.0 951.8,140.0"/>
+    <polygon points="1185.6,95.0 1263.5,140.0 1263.5,230.0 1185.6,275.0 1107.7,230.0 1107.7,140.0"/>
+    <polygon points="172.3,230.0 250.3,275.0 250.3,365.0 172.3,410.0 94.4,365.0 94.4,275.0"/>
+    <polygon points="328.2,230.0 406.2,275.0 406.2,365.0 328.2,410.0 250.3,365.0 250.3,275.0"/>
+    <polygon points="484.1,230.0 562.1,275.0 562.1,365.0 484.1,410.0 406.2,365.0 406.2,275.0"/>
+    <polygon points="640.0,230.0 717.9,275.0 717.9,365.0 640.0,410.0 562.1,365.0 562.1,275.0"/>
+    <polygon points="795.9,230.0 873.8,275.0 873.8,365.0 795.9,410.0 717.9,365.0 717.9,275.0"/>
+    <polygon points="951.8,230.0 1029.7,275.0 1029.7,365.0 951.8,410.0 873.8,365.0 873.8,275.0"/>
+    <polygon points="1107.7,230.0 1185.6,275.0 1185.6,365.0 1107.7,410.0 1029.7,365.0 1029.7,275.0"/>
+    <polygon points="250.3,365.0 328.2,410.0 328.2,500.0 250.3,545.0 172.3,500.0 172.3,410.0"/>
+    <polygon points="406.2,365.0 484.1,410.0 484.1,500.0 406.2,545.0 328.2,500.0 328.2,410.0"/>
+    <polygon points="562.1,365.0 640.0,410.0 640.0,500.0 562.1,545.0 484.1,500.0 484.1,410.0"/>
+    <polygon points="717.9,365.0 795.9,410.0 795.9,500.0 717.9,545.0 640.0,500.0 640.0,410.0"/>
+    <polygon points="873.8,365.0 951.8,410.0 951.8,500.0 873.8,545.0 795.9,500.0 795.9,410.0"/>
+    <polygon points="1029.7,365.0 1107.7,410.0 1107.7,500.0 1029.7,545.0 951.8,500.0 951.8,410.0"/>
+    <polygon points="1185.6,365.0 1263.5,410.0 1263.5,500.0 1185.6,545.0 1107.7,500.0 1107.7,410.0"/>
+    <polygon points="172.3,500.0 250.3,545.0 250.3,635.0 172.3,680.0 94.4,635.0 94.4,545.0"/>
+    <polygon points="328.2,500.0 406.2,545.0 406.2,635.0 328.2,680.0 250.3,635.0 250.3,545.0"/>
+    <polygon points="484.1,500.0 562.1,545.0 562.1,635.0 484.1,680.0 406.2,635.0 406.2,545.0"/>
+    <polygon points="640.0,500.0 717.9,545.0 717.9,635.0 640.0,680.0 562.1,635.0 562.1,545.0"/>
+    <polygon points="795.9,500.0 873.8,545.0 873.8,635.0 795.9,680.0 717.9,635.0 717.9,545.0"/>
+    <polygon points="951.8,500.0 1029.7,545.0 1029.7,635.0 951.8,680.0 873.8,635.0 873.8,545.0"/>
+    <polygon points="1107.7,500.0 1185.6,545.0 1185.6,635.0 1107.7,680.0 1029.7,635.0 1029.7,545.0"/>
+  </g>
+  <circle cx="640" cy="200" r="220" fill="url(#glow)"/>
+  <g transform="translate(540 96) scale(0.78125)">
+    <rect width="256" height="256" rx="56" fill="url(#tile)" stroke="#1f4466" stroke-width="2"/>
+    <polygon points="128.0,48.0 197.3,88.0 197.3,168.0 128.0,208.0 58.7,168.0 58.7,88.0" fill="none" stroke="url(#grid)" stroke-width="9" stroke-linejoin="round"/>
+    <g fill="#0d2136" stroke="url(#grid)" stroke-width="7">
+      <circle cx="128.0" cy="48.0" r="13"/>
+      <circle cx="197.3" cy="88.0" r="13"/>
+      <circle cx="197.3" cy="168.0" r="13"/>
+      <circle cx="128.0" cy="208.0" r="13"/>
+      <circle cx="58.7" cy="168.0" r="13"/>
+      <circle cx="58.7" cy="88.0" r="13"/>
+    </g>
+    <path d="M142 74 L94 140 H125 L113 184 L163 114 H131 Z" fill="url(#bolt)" stroke="#fdba74" stroke-width="4" stroke-linejoin="round"/>
+  </g>
+  <text x="640" y="418" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="104" font-weight="800" letter-spacing="-2" fill="#f8fafc">eebus<tspan fill="#fb923c">-rs</tspan></text>
+  <text x="640" y="472" text-anchor="middle" font-family="Noto Sans, Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="34" fill="#cbd5e1">The EEBUS protocol stack for Rust</text>
+  <rect x="275" y="510" width="154" height="40" rx="20" fill="#0f2a44" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="352" y="537" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="20" font-weight="500" fill="#ccfbf1">SHIP 1.0.1</text>
+  <rect x="443" y="510" width="166" height="40" rx="20" fill="#0f2a44" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="526" y="537" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="20" font-weight="500" fill="#ccfbf1">SPINE 1.3.0</text>
+  <rect x="623" y="510" width="142" height="40" rx="20" fill="#0f2a44" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="694" y="537" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="20" font-weight="500" fill="#ccfbf1">LPC · MPC</text>
+  <rect x="779" y="510" width="118" height="40" rx="20" fill="#0f2a44" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="838" y="537" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="20" font-weight="500" fill="#ccfbf1">sans-IO</text>
+  <rect x="911" y="510" width="94" height="40" rx="20" fill="#0f2a44" stroke="#2dd4bf" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="958" y="537" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="20" font-weight="500" fill="#ccfbf1">tokio</text>
+  </g>
+</svg>

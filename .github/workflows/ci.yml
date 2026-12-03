@@ -1,10 +1,10 @@
-# Checks every push to main and every pull request: formatting, lints, tests, docs,
-# the minimum supported Rust version, dependency policy and publishability.
+# Checks every push to main and dev and every pull request: formatting, lints, tests,
+# docs, the minimum supported Rust version, dependency policy and publishability.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 
@@ -67,7 +67,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.87
+      # The version is an input, not the action's ref, so that Dependabot leaves it.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.87"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets --all-features --locked
 
