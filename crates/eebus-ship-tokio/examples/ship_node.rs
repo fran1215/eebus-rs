@@ -47,6 +47,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     while let Some(event) = node.next_event().await {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "other events are printed as they are"
+        )]
         match event {
             NodeEvent::Discovered(found) => println!(
                 "discovered {} ({}) at {}:{}{}",
@@ -83,7 +87,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             NodeEvent::Renamed(rename) => {
                 println!("renamed {} to {}", rename.original, rename.new);
             }
-            _ => {}
+            event => println!("{event:?}"),
         }
     }
     Ok(())

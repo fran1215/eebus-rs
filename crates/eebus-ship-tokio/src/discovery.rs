@@ -3,11 +3,15 @@
 use core::net::IpAddr;
 
 use eebus_ship::discovery::{TxtError, TxtRecord};
+use eebus_ship::pairing::PairingRequest;
 use mdns_sd::{DaemonEvent, ServiceDaemon, ServiceEvent, ServiceInfo};
 use tracing::debug;
 
 /// The SHIP service type in the mDNS domain.
 pub const SERVICE_DOMAIN: &str = "_ship._tcp.local.";
+
+/// The service type of SHIP Pairing Service requests in the mDNS domain.
+pub const PAIRING_DOMAIN: &str = "_shippairing._tcp.local.";
 
 /// TTL of the announced records in seconds (SHIP TS 7).
 const RECORD_TTL: u32 = 120;
@@ -129,6 +133,47 @@ impl Discovery {
         Ok(name)
     }
 
+    /// Announces a SHIP Pairing Service request (devZ) as `instance` on all network
+    /// interfaces, on the host of this node. Use a new instance name for every request
+    /// (section 5.5).
+    ///
+    /// # Errors
+    ///
+    /// [`DiscoveryError::Mdns`] for an invalid name or if the service is not running.
+    pub fn announce_pairing(
+        &self,
+        instance: &str,
+        host: &str,
+        port: u16,
+        request: &PairingRequest,
+    ) -> Result<ServiceName, DiscoveryError> {
+        let pairs = request.to_pairs();
+        let pairs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        let host = format!("{}.local.", host.trim_end_matches(".local."));
+        let mut service =
+            ServiceInfo::new(PAIRING_DOMAIN, instance, &host, (), port, pairs.as_slice())?
+                .enable_addr_auto();
+        service.set_host_ttl(RECORD_TTL)?;
+        service.set_other_ttl(RECORD_TTL)?;
+        let name = ServiceName(service.get_fullname().to_owned());
+        self.daemon.register(service)?;
+        Ok(name)
+    }
+
+    /// Browses for SHIP Pairing Service requests (devA).
+    ///
+    /// # Errors
+    ///
+    /// [`DiscoveryError::Mdns`] if the service is not running.
+    pub fn browse_pairing(&self) -> Result<PairingBrowser, DiscoveryError> {
+        Ok(PairingBrowser {
+            events: self.daemon.browse(PAIRING_DOMAIN)?,
+        })
+    }
+
     /// Withdraws an announcement.
     ///
     /// # Errors
@@ -220,6 +265,70 @@ impl Browser {
                 }
                 ServiceEvent::ServiceRemoved(_, name) => {
                     return Some(DiscoveryEvent::Removed(ServiceName(name)));
+                }
+                ServiceEvent::SearchStarted(_)
+                | ServiceEvent::ServiceFound(..)
+                | ServiceEvent::SearchStopped(_)
+                | _ => {}
+            }
+        }
+    }
+}
+
+/// A change of the pairing requests on the network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PairingEvent {
+    /// A request was announced, or its announcement changed.
+    Found {
+        /// Full DNS-SD name of the service instance.
+        name: ServiceName,
+        /// The request.
+        request: PairingRequest,
+    },
+    /// A request was withdrawn or expired.
+    Removed(ServiceName),
+}
+
+/// Reports pairing requests appearing and disappearing; see
+/// [`Discovery::browse_pairing`].
+pub struct PairingBrowser {
+    events: mdns_sd::Receiver<ServiceEvent>,
+}
+
+impl core::fmt::Debug for PairingBrowser {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PairingBrowser").finish_non_exhaustive()
+    }
+}
+
+impl PairingBrowser {
+    /// The next change; `None` once the mDNS service stopped. Announcements that are
+    /// not valid requests are skipped, as section 4.2 has them ignored.
+    pub async fn next(&mut self) -> Option<PairingEvent> {
+        loop {
+            match self.events.recv_async().await.ok()? {
+                ServiceEvent::ServiceResolved(service) => {
+                    let request = PairingRequest::from_pairs(
+                        service
+                            .txt_properties
+                            .iter()
+                            .map(|property| (property.key(), property.val_str())),
+                    );
+                    match request {
+                        Ok(request) => {
+                            return Some(PairingEvent::Found {
+                                name: ServiceName(service.fullname.clone()),
+                                request,
+                            });
+                        }
+                        Err(error) => {
+                            debug!(name = service.fullname, %error, "ignoring pairing announcement");
+                        }
+                    }
+                }
+                ServiceEvent::ServiceRemoved(_, name) => {
+                    return Some(PairingEvent::Removed(ServiceName(name)));
                 }
                 ServiceEvent::SearchStarted(_)
                 | ServiceEvent::ServiceFound(..)

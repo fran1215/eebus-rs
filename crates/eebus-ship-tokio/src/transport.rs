@@ -7,6 +7,7 @@ use core::time::Duration;
 use std::io;
 
 use eebus_ship::connection::Config;
+use eebus_ship::pairing::Fingerprint;
 use eebus_ship::{Role, Ski};
 use openssl::error::ErrorStack;
 use openssl::ssl::{self, Ssl, SslCipherRef, SslContext};
@@ -17,7 +18,7 @@ use tokio_tungstenite::tungstenite;
 
 use crate::driver::{self, ShipConnection};
 use crate::tls::{self, ClientTls, LimitedWrites};
-use crate::{Identity, IdentityError, ski_of, websocket};
+use crate::{Identity, IdentityError, fingerprint_of, ski_of, websocket};
 
 /// Time allowed for the TLS and WebSocket handshakes together.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -124,12 +125,14 @@ impl Incoming {
     pub async fn handshake(self) -> Result<PendingConnection, TransportError> {
         let ssl = Ssl::new(&self.tls)?;
         with_timeout(async {
-            let (stream, peer_ski) = tls_handshake(self.stream, ssl, Role::Server).await?;
+            let (stream, (peer_ski, peer_fingerprint)) =
+                tls_handshake(self.stream, ssl, Role::Server).await?;
             let websocket = websocket::accept(stream).await?;
             Ok(PendingConnection {
                 websocket,
                 role: Role::Server,
                 peer_ski,
+                peer_fingerprint,
                 peer_addr: self.peer_addr,
             })
         })
@@ -186,13 +189,15 @@ impl ShipConnector {
             .await
             .map_err(|_| TransportError::Timeout)??;
         with_timeout(async {
-            let (stream, peer_ski) = tls_handshake(stream, ssl, Role::Client).await?;
+            let (stream, (peer_ski, peer_fingerprint)) =
+                tls_handshake(stream, ssl, Role::Client).await?;
             self.tls.remember(peer, stream.get_ref().ssl());
             let websocket = websocket::connect(stream, &uri).await?;
             Ok(PendingConnection {
                 websocket,
                 role: Role::Client,
                 peer_ski,
+                peer_fingerprint,
                 peer_addr: address,
             })
         })
@@ -223,11 +228,13 @@ async fn with_timeout<T>(
         .map_err(|_| TransportError::Timeout)?
 }
 
+/// The TLS handshake; returns the stream and the peer's SKI and certificate
+/// fingerprint.
 async fn tls_handshake(
     stream: TcpStream,
     ssl: Ssl,
     role: Role,
-) -> Result<(TlsStream, Ski), TransportError> {
+) -> Result<(TlsStream, (Ski, Fingerprint)), TransportError> {
     stream.set_nodelay(true)?;
     let mut stream = SslStream::new(ssl, stream)?;
     match role {
@@ -241,7 +248,9 @@ async fn tls_handshake(
         .ok_or(TransportError::PeerCertificate(None))?;
     let peer_ski =
         ski_of(&certificate).map_err(|error| TransportError::PeerCertificate(Some(error)))?;
-    Ok((LimitedWrites::new(stream), peer_ski))
+    let fingerprint = fingerprint_of(&certificate)
+        .map_err(|error| TransportError::PeerCertificate(Some(error)))?;
+    Ok((LimitedWrites::new(stream), (peer_ski, fingerprint)))
 }
 
 /// A connection whose TLS and WebSocket handshakes are complete; SHIP has not started.
@@ -254,6 +263,7 @@ pub struct PendingConnection {
     websocket: WebSocketStream<TlsStream>,
     role: Role,
     peer_ski: Ski,
+    peer_fingerprint: Fingerprint,
     peer_addr: SocketAddr,
 }
 
@@ -268,6 +278,12 @@ impl PendingConnection {
     #[must_use]
     pub const fn peer_ski(&self) -> Ski {
         self.peer_ski
+    }
+
+    /// SHA-256 fingerprint of the peer's certificate (SHIP Pairing Service).
+    #[must_use]
+    pub const fn peer_fingerprint(&self) -> Fingerprint {
+        self.peer_fingerprint
     }
 
     /// Address of the peer.

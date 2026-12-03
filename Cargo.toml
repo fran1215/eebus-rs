@@ -27,6 +27,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 # Random delays between connection attempts (eebus-ship peers).
 fastrand = { version = "2", default-features = false }
+# SHIP Pairing Service: HMAC-SHA256 digests and certificate fingerprints (eebus-ship).
+hmac = { version = "0.13", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 
 # Transport (eebus-ship-tokio)
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -36,6 +39,10 @@ tokio = { version = "1", default-features = false }
 tokio-openssl = "0.6"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+# QR codes in examples and tests (dev-dependencies only)
+qrcodegen = "1.8"
+rqrr = { version = "0.10", default-features = false }
 
 # Lint policy: the effective-rust baseline. `-D warnings` belongs on the CI command line.
 [workspace.lints.rust]

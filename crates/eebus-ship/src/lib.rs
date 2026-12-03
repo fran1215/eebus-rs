@@ -10,7 +10,10 @@
 //!   [`ShipMessage::decode`] operate on WebSocket binary frame payloads), and
 //! - the connection state machine ([`Connection`]): CMI, Hello, Protocol handshake,
 //!   PIN verification, data exchange, access methods and termination, driven by the
-//!   caller with received frames, timer events and the current time.
+//!   caller with received frames, timer events and the current time,
+//! - the connection policy of a node ([`peers`]), and
+//! - the SHIP Pairing Service ([`pairing`]): trust from a QR code scan, without
+//!   exchanging SKIs by hand.
 //!
 //! Sockets, TLS and mDNS belong to a transport crate.
 #![forbid(unsafe_code)]
@@ -22,6 +25,7 @@ pub mod discovery;
 pub mod message;
 pub mod model;
 mod node_pin;
+pub mod pairing;
 pub mod peers;
 mod ski;
 

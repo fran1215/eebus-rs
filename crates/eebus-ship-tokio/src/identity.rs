@@ -3,6 +3,7 @@
 use core::fmt;
 
 use eebus_ship::Ski;
+use eebus_ship::pairing::Fingerprint;
 use openssl::asn1::Asn1Time;
 use openssl::bn::{BigNum, MsbOption};
 use openssl::ec::{EcGroup, EcKey};
@@ -47,6 +48,7 @@ pub struct Identity {
     certificate: X509,
     private_key: PKey<Private>,
     ski: Ski,
+    fingerprint: Fingerprint,
 }
 
 impl fmt::Debug for Identity {
@@ -127,10 +129,12 @@ impl Identity {
             return Err(IdentityError::KeyMismatch);
         }
         let ski = ski_of(&certificate)?;
+        let fingerprint = fingerprint_of(&certificate)?;
         Ok(Self {
             certificate,
             private_key,
             ski,
+            fingerprint,
         })
     }
 
@@ -138,6 +142,13 @@ impl Identity {
     #[must_use]
     pub const fn ski(&self) -> Ski {
         self.ski
+    }
+
+    /// The SHA-256 fingerprint of the certificate, which identifies the node in the
+    /// SHIP Pairing Service.
+    #[must_use]
+    pub const fn fingerprint(&self) -> Fingerprint {
+        self.fingerprint
     }
 
     /// The certificate.
@@ -190,6 +201,16 @@ pub fn ski_of(certificate: &X509Ref) -> Result<Ski, IdentityError> {
     let spki = key.public_key_to_der()?;
     let public_key = subject_public_key(&spki).ok_or(IdentityError::MalformedPublicKey)?;
     Ok(Ski::from_bytes(openssl::sha::sha1(public_key)))
+}
+
+/// The SHA-256 fingerprint of a certificate (its DER encoding), which identifies a
+/// node in the SHIP Pairing Service.
+///
+/// # Errors
+///
+/// [`IdentityError::OpenSsl`] if the certificate cannot be encoded.
+pub fn fingerprint_of(certificate: &X509Ref) -> Result<Fingerprint, IdentityError> {
+    Ok(Fingerprint::of_certificate(&certificate.to_der()?))
 }
 
 fn is_p256<T: HasPublic>(key: &PKeyRef<T>) -> bool {

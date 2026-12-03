@@ -98,12 +98,15 @@ mod transport;
 mod websocket;
 
 pub use discovery::{
-    Announcement, Browser, DiscoveredNode, Discovery, DiscoveryError, DiscoveryEvent, Rename,
-    Renames, SERVICE_DOMAIN, ServiceName,
+    Announcement, Browser, DiscoveredNode, Discovery, DiscoveryError, DiscoveryEvent,
+    PAIRING_DOMAIN, PairingBrowser, PairingEvent, Rename, Renames, SERVICE_DOMAIN, ServiceName,
 };
 pub use driver::{RequestError, ShipConnection, ShipSender};
-pub use identity::{Identity, IdentityError, ski_of};
-pub use node::{ConnectionConfig, MdnsConfig, NodeConfig, NodeError, NodeEvent, ShipNode};
+pub use identity::{Identity, IdentityError, fingerprint_of, ski_of};
+pub use node::{
+    ConnectionConfig, MdnsConfig, NoRandomness, NodeConfig, NodeError, NodeEvent, PairedNode,
+    PairingConfig, ShipNode,
+};
 /// The OpenSSL bindings used for TLS and certificates.
 pub use openssl;
 pub use transport::{Incoming, PendingConnection, ShipConnector, ShipListener, TransportError};

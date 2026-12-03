@@ -23,3 +23,7 @@
 /try-*/
 /ship-node/
 /lpc-node/
+/pair-a/
+/pair-z/
+# QR codes written by the qr_code example
+/*.svg

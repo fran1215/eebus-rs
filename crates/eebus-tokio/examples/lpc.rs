@@ -70,6 +70,7 @@ async fn energy_guard(
     let ma = MaMpc::new(&mut device, &[1])?;
     let mut node = start(ship, device, (eg, ma), trusted).await?;
     let mut limited = HashSet::new();
+    let mut with_failsafe = HashSet::new();
     let mut seen = HashSet::new();
     while let Some(event) = node.next_event().await {
         #[expect(
@@ -83,9 +84,14 @@ async fn energy_guard(
                 else {
                     continue;
                 };
-                let first = limited.insert(system.clone());
-                let report = node
+                // Each write once, as soon as the data it needs has arrived. Failsafe
+                // values follow the limit: a CS accepts them only under control.
+                let (limit_due, failsafe_due) =
+                    (!limited.contains(&system), !with_failsafe.contains(&system));
+                let target = system.clone();
+                let (report, limit_sent, failsafe_sent) = node
                     .use_cases(move |spine, (eg, _), now| {
+                        let system = target;
                         let mut report = format!(
                             "  limit {:?}, failsafe {:?} W for {:?}, nominal max {:?} W",
                             eg.limit(spine, &system),
@@ -93,14 +99,20 @@ async fn energy_guard(
                             eg.failsafe_duration(spine, &system),
                             eg.nominal_max(spine, &system),
                         );
-                        if first {
+                        let mut limit_sent = !limit_due;
+                        if limit_due {
                             let limit = LoadLimit {
                                 value: 4_000.0,
                                 active: true,
                                 duration: Some(Duration::from_secs(120)),
                             };
+                            let result = eg.write_limit(spine, &system, limit, now);
+                            limit_sent = result.is_ok();
+                            report = format!("{report}\n  writing 4 kW for 2 minutes: {result:?}");
+                        }
+                        let mut failsafe_sent = !failsafe_due;
+                        if failsafe_due && limit_sent {
                             let results = [
-                                eg.write_limit(spine, &system, limit, now),
                                 eg.write_failsafe_limit(spine, &system, 3_800.0, now),
                                 eg.write_failsafe_duration(
                                     spine,
@@ -109,13 +121,20 @@ async fn energy_guard(
                                     now,
                                 ),
                             ];
+                            failsafe_sent = results.iter().all(Result::is_ok);
                             report = format!(
-                                "{report}\n  writing limit and failsafe values: {results:?}"
+                                "{report}\n  writing failsafe 3.8 kW for 2 hours: {results:?}"
                             );
                         }
-                        report
+                        (report, limit_sent, failsafe_sent)
                     })
                     .await?;
+                if limit_sent {
+                    limited.insert(system.clone());
+                }
+                if failsafe_sent {
+                    with_failsafe.insert(system);
+                }
                 println!("{report}");
             }
             EebusEvent::UseCase(UseCaseEvent::MaMpc(MaEvent::Updated { unit, measurands })) => {

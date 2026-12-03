@@ -35,8 +35,8 @@ ESP32 with esp-idf) later.
 | Crate | Status | Purpose |
 | ----- | ------ | ------- |
 | [`eebus-json`](crates/eebus-json) | ✅ usable | Serde support for EEBUS JSON, where every XSD complex type is an array of single-key objects (`{"a":[{"b":1},{"c":2}]}`). |
-| [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI and PIN types, TXT records, the connection state machine (CMI → Hello → handshake → PIN → data exchange → close) and the connection policy of a node (`Peers`). |
-| [`eebus-ship-tokio`](crates/eebus-ship-tokio) | ✅ usable | SHIP over the network: `ShipNode` (connection management), node identity (certificate, SKI), TLS 1.2 with OpenSSL, WebSocket, keepalive, mDNS announce/browse. |
+| [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI and PIN types, TXT records, the connection state machine (CMI → Hello → handshake → PIN → data exchange → close), the connection policy of a node (`Peers`), and the SHIP Pairing Service (requests, digests, QR codes, the devA evaluator). |
+| [`eebus-ship-tokio`](crates/eebus-ship-tokio) | ✅ usable | SHIP over the network: `ShipNode` (connection management, pairing), node identity (certificate, SKI, fingerprint), TLS 1.2 with OpenSSL, WebSocket, keepalive, mDNS announce/browse. |
 | [`eebus-spine-model`](crates/eebus-spine-model) | ✅ generated | All SPINE 1.3.0 data types (datagram, commands, every function), generated from the XSDs. |
 | [`eebus-spine`](crates/eebus-spine) | ✅ sans-IO core | SPINE engine: local device model, detailed and use case discovery, message counters and results, subscriptions, bindings, write approval, restricted function exchange (partial and delete), the data received from remote devices. |
 | [`eebus-usecases`](crates/eebus-usecases) | 🚧 LPC, MPC | Use case actors on top of the engine: Limitation of Power Consumption (Energy Guard; Controllable System with the full state machine and failsafe handling) and Monitoring of Power Consumption (Monitoring Appliance, Monitored Unit). |
@@ -66,6 +66,12 @@ implementation (e.g. [eebus-go](https://github.com/enbility/eebus-go)) and excha
       `removedConnection`, double connections by SKI (SHIP TS 12.2.2), connection limits (SHIP TS
       8.1), auto accept (SHIP TS 12.3.1.1), mDNS TTL and name conflicts (SHIP TS 7)
 - [x] TLS session resumption in both roles (SHIP TS 9.6)
+- [x] SHIP Pairing Service 1.0.0 ("comfort pairing"): QR codes (Annex A.1), `addCu` requests over
+      mDNS (`_shippairing._tcp`) with HMAC-SHA256 digests, the devA evaluator with replay history
+      and 15-minute reactivation, trust by certificate fingerprint; tested against the Annex A
+      vectors and against NIBE's openeebus in both roles
+- [ ] SHIP 1.0.1 trust details: auto accept as a user-triggered window of at most 2 minutes for
+      one key (§12.3.1.1), trust levels (§12.3.2)
 
 **Milestone 2: SPINE basics.**
 
@@ -149,6 +155,27 @@ go run ./cmd/hems 4712 <lpc SKI> hems.crt hems.key               # in eebus-go
 
 cargo run -p eebus-tokio --example lpc -- cs 4711 ./lpc-node <controlbox SKI>
 go run ./cmd/controlbox 4713 <lpc SKI> controlbox.crt controlbox.key
+```
+
+### Trying the SHIP Pairing Service
+
+`crates/eebus-ship-tokio/examples/pairing.rs` runs either side. `listen` is devA: it prints its
+QR code (SHIP ID, fingerprint, secret) and accepts one request. `announce` is devZ: it asks devA
+for trust with that QR code, or with its SHIP ID, fingerprint and secret.
+
+```sh
+cargo run -p eebus-ship-tokio --example pairing -- listen 4721 ./pair-a
+cargo run -p eebus-ship-tokio --example pairing -- announce 4722 ./pair-z '<QR code of devA>'
+```
+
+`crates/eebus-ship-tokio/examples/qr_code.rs` shows a node's SHIP QR code in the terminal (black on
+white, so phones can scan it from the screen) and can write it as an SVG to print, with the module
+size and quiet zone of SHIP TS 12.6. It uses the same state directory as `pairing listen`, or shows
+any QR code text given with `--text`:
+
+```sh
+cargo run -p eebus-ship-tokio --example qr_code -- ./pair-a pair-a.svg
+cargo run -p eebus-ship-tokio --example qr_code -- --text 'SHIP;SKI:...;ENDSHIP;'
 ```
 
 ### Regenerating the SPINE model
