@@ -189,21 +189,28 @@ cargo run -p eebus-ship-tokio --example qr_code -- --text 'SHIP;SKI:...;ENDSHIP;
 Development happens on `dev`; `main` only receives releases, so it always matches the latest
 one. CI runs on pushes to both branches and on pull requests, and Dependabot proposes its updates
 against `dev`. Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/)
-(`feat(scope): ...`, `fix: ...`, `ci: ...`); the changelog is generated from them.
+(`feat(scope): ...`, `fix: ...`, `ci: ...`): they decide the next version and make up the
+changelog.
 
-To release, with [git-cliff](https://git-cliff.org/) installed (`cargo install git-cliff --locked`):
+Releasing is a pull request from `dev` to `main`:
 
-1. On `dev`, run `scripts/prepare-release.sh 0.2.0`. It sets the version in `Cargo.toml`, writes the
-   version's section of `CHANGELOG.md` from the commits since the last release, grouped by type
-   (`cliff.toml`), and commits both. Add highlights to the section if you like and amend the commit.
-2. Push `dev` and open a pull request from `dev` to `main`; merge it once CI passes.
-3. Tag the merge on `main` and push the tag: `git tag -a v0.2.0 -m "eebus-rs 0.2.0"` and
-   `git push origin v0.2.0`.
+1. Open it. The "Release PR" workflow (`.github/workflows/release-pr.yml`) looks at the commits since
+   the last release:
+   - only `ci`, `docs`, `test`, `style`, `build` or `chore` commits: nothing to release, and the
+     pull request is titled "Merge dev (no release)";
+   - otherwise it works out the version (a `feat` bumps the minor version, anything else the
+     patch version; below 1.0 a breaking change bumps the minor version), commits the version and
+     its `CHANGELOG.md` section, grouped by commit type (`cliff.toml`), to `dev` as
+     `chore(release): vX.Y.Z`, and titles the pull request "Release vX.Y.Z".
 
-The tag starts `.github/workflows/release.yml`: it checks that the tagged commit is on `main` and
-matches the workspace version, runs the checks, creates the GitHub release with the changelog
-section as notes, and publishes the crates to crates.io if the repository has a
-`CARGO_REGISTRY_TOKEN` secret.
+   It does so again for every push to the pull request. Pull `dev` before pushing more commits.
+2. Merge it with a merge commit once the checks pass. The "Release" workflow
+   (`.github/workflows/release.yml`) tags the version on `main`, creates the GitHub release with
+   the changelog section as notes, and publishes the crates to crates.io if the repository has a
+   `CARGO_REGISTRY_TOKEN` secret.
+
+`scripts/prepare-release.sh` is what the workflow runs; it also works locally, and takes a version
+to set one by hand (e.g. 1.0.0). It needs [git-cliff](https://git-cliff.org/) and `jq`.
 
 ### Regenerating the SPINE model
 
