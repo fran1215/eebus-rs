@@ -1,0 +1,36 @@
+# cargo-deny: licenses, security advisories, banned crates and sources of all
+# dependencies. Run `cargo deny check`; CI does on every change.
+
+[graph]
+all-features = true
+
+[advisories]
+# Unmaintained crates are reported for direct dependencies only.
+unmaintained = "workspace"
+
+[licenses]
+# Licenses compatible with distributing eebus-rs under MIT OR Apache-2.0.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# tools/spine-codegen is not published.
+ignore = true
+
+[bans]
+# Several versions of a crate mean extra build time; warn, do not fail.
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies within the workspace have no version requirement to check.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,5 +1,7 @@
 # eebus-rs
 
+[![CI](https://github.com/fran1215/eebus-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/fran1215/eebus-rs/actions/workflows/ci.yml)
+
 A Rust implementation of the [EEBUS](https://www.eebus.org) protocol stack: **SHIP** (Smart Home IP,
 the secure transport) and **SPINE** (the device/feature data model and datagram protocol).
 
@@ -123,7 +125,11 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo fmt --all
 ```
 
-The minimum supported Rust version is 1.85 (edition 2024). Lints are configured in the workspace
+CI runs these on every push and pull request, plus a build with the minimum Rust version,
+`cargo deny check` (licenses, advisories, sources; see `deny.toml`) and `cargo package` for every
+crate. Dependabot proposes dependency and action updates weekly.
+
+The minimum supported Rust version is 1.87 (edition 2024). Lints are configured in the workspace
 `Cargo.toml` (clippy `pedantic` and `cargo` plus a set of restriction lints, and `missing_docs`);
 silence a lint only with `#[expect(..., reason = "...")]`, never `#[allow]`.
 
@@ -177,6 +183,17 @@ any QR code text given with `--text`:
 cargo run -p eebus-ship-tokio --example qr_code -- ./pair-a pair-a.svg
 cargo run -p eebus-ship-tokio --example qr_code -- --text 'SHIP;SKI:...;ENDSHIP;'
 ```
+
+### Releasing
+
+1. Set the new version in `[workspace.package]` and in the `eebus-*` entries of
+   `[workspace.dependencies]` in `Cargo.toml`.
+2. Move the entries under `## [Unreleased]` in `CHANGELOG.md` to a section for the version.
+3. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+
+The tag starts `.github/workflows/release.yml`: it checks that the tag matches the workspace
+version, runs the checks, creates the GitHub release with the changelog section as notes, and
+publishes the crates to crates.io if the repository has a `CARGO_REGISTRY_TOKEN` secret.
 
 ### Regenerating the SPINE model
 
