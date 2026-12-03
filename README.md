@@ -104,7 +104,9 @@ This implementation follows:
   code generation
 
 The specifications are © EEBus Initiative e.V. and available from
-[eebus.org](https://www.eebus.org/media-downloads/), subject to the EEBus terms of use.
+[eebus.org](https://www.eebus.org/media-downloads/), subject to the EEBus terms of use, so this
+repository does not include them. Building and testing do not need them; to regenerate the SPINE
+model, download the SPINE XSDs into `doc/XSDs/` (git ignores `doc/*.pdf` and `doc/XSDs/`).
 
 ## Development
 
@@ -152,7 +154,7 @@ go run ./cmd/controlbox 4713 <lpc SKI> controlbox.crt controlbox.key
 ### Regenerating the SPINE model
 
 `crates/eebus-spine-model/src/generated.rs` and `generated/` are produced by `tools/spine-codegen` from the SPINE XSDs
-and must not be edited by hand. After changing the generator or the XSDs, run:
+and must not be edited by hand. After changing the generator or the XSDs (downloaded into `doc/XSDs/`), run:
 
 ```sh
 cargo run -p spine-codegen -- doc/XSDs crates/eebus-spine-model/src/generated
@@ -170,5 +172,5 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any
 additional terms or conditions.
 
-The EEBUS specifications and XSDs under `doc/` are © EEBus Initiative e.V. and are not covered by
-this license.
+The EEBUS specifications and XSDs are © EEBus Initiative e.V.; they are not part of this repository
+and not covered by this license.

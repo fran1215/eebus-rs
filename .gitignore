@@ -1,1 +1,25 @@
+# Build output
 /target
+
+# Personal editor and assistant settings
+/.claude/
+/.serena/
+/.vscode/
+/.idea/
+*.swp
+*~
+.DS_Store
+
+# EEBUS specifications and XSDs: © EEBus Initiative e.V. and available from eebus.org
+# under its terms of use, so they are not redistributed here. Put them into doc/ locally
+# (see README, "Specifications").
+/doc/*.pdf
+/doc/XSDs/
+
+# Node identities (certificates and private keys) created when running the examples
+*.pem
+*.key
+*.crt
+/try-*/
+/ship-node/
+/lpc-node/
