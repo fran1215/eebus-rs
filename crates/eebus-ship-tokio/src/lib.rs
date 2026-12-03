@@ -87,6 +87,8 @@
 //! # }
 //! ```
 
+#![doc(html_logo_url = "https://raw.githubusercontent.com/fran1215/eebus-rs/main/assets/logo.svg")]
+
 extern crate alloc;
 
 mod discovery;

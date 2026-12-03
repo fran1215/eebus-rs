@@ -61,6 +61,7 @@
 //! assert_eq!(use_cases.0.power_limit(), Some(4_200.0));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+#![doc(html_logo_url = "https://raw.githubusercontent.com/fran1215/eebus-rs/main/assets/logo.svg")]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
