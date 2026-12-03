@@ -973,7 +973,7 @@ pub enum UnitOfMeasurementType {
     /// `unknown`
     Unknown,
     /// `1`
-    _1,
+    One,
     /// `m`
     M,
     /// `kg`
@@ -1099,7 +1099,7 @@ pub enum UnitOfMeasurementType {
     /// `J/K`
     JPerK,
     /// `1/s`
-    _1PerS,
+    OnePerS,
     /// `W/m^2`
     WPerM2,
     /// `J/m^2`
@@ -1169,7 +1169,7 @@ impl UnitOfMeasurementType {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Unknown => "unknown",
-            Self::_1 => "1",
+            Self::One => "1",
             Self::M => "m",
             Self::Kg => "kg",
             Self::s => "s",
@@ -1232,7 +1232,7 @@ impl UnitOfMeasurementType {
             Self::M2PerS => "m^2/s",
             Self::WPerMK => "W/m_K",
             Self::JPerK => "J/K",
-            Self::_1PerS => "1/s",
+            Self::OnePerS => "1/s",
             Self::WPerM2 => "W/m^2",
             Self::JPerM2 => "J/m^2",
             Self::S => "S",
@@ -1271,7 +1271,7 @@ impl From<String> for UnitOfMeasurementType {
     fn from(value: String) -> Self {
         match value.as_str() {
             "unknown" => Self::Unknown,
-            "1" => Self::_1,
+            "1" => Self::One,
             "m" => Self::M,
             "kg" => Self::Kg,
             "s" => Self::s,
@@ -1334,7 +1334,7 @@ impl From<String> for UnitOfMeasurementType {
             "m^2/s" => Self::M2PerS,
             "W/m_K" => Self::WPerMK,
             "J/K" => Self::JPerK,
-            "1/s" => Self::_1PerS,
+            "1/s" => Self::OnePerS,
             "W/m^2" => Self::WPerM2,
             "J/m^2" => Self::JPerM2,
             "S" => Self::S,
@@ -1405,7 +1405,7 @@ pub enum UnitOfMeasurementEnumType {
     Unknown,
     /// `1`
     #[serde(rename = "1")]
-    _1,
+    One,
     /// `m`
     #[serde(rename = "m")]
     M,
@@ -1594,7 +1594,7 @@ pub enum UnitOfMeasurementEnumType {
     JPerK,
     /// `1/s`
     #[serde(rename = "1/s")]
-    _1PerS,
+    OnePerS,
     /// `W/m^2`
     #[serde(rename = "W/m^2")]
     WPerM2,
@@ -1690,7 +1690,7 @@ impl UnitOfMeasurementEnumType {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unknown => "unknown",
-            Self::_1 => "1",
+            Self::One => "1",
             Self::M => "m",
             Self::Kg => "kg",
             Self::s => "s",
@@ -1753,7 +1753,7 @@ impl UnitOfMeasurementEnumType {
             Self::M2PerS => "m^2/s",
             Self::WPerMK => "W/m_K",
             Self::JPerK => "J/K",
-            Self::_1PerS => "1/s",
+            Self::OnePerS => "1/s",
             Self::WPerM2 => "W/m^2",
             Self::JPerM2 => "J/m^2",
             Self::S => "S",

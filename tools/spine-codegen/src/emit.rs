@@ -241,11 +241,22 @@ fn type_ident(name: &str) -> Ident {
     ident(name)
 }
 
+/// A valid identifier for `name`: a leading digit is spelled out, e.g. the unit `1/s` →
+/// `OnePerS` (an underscore prefix would mark the item as unused).
 fn digit_safe(name: String) -> String {
-    match name.chars().next() {
+    const DIGITS: [&str; 10] = [
+        "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+    ];
+    let mut chars = name.chars();
+    match chars.next() {
         None => "Empty".to_owned(),
-        Some(c) if c.is_ascii_digit() => format!("_{name}"),
-        Some(_) => name,
+        Some(c) => match c
+            .to_digit(10)
+            .and_then(|d| DIGITS.get(usize::try_from(d).ok()?))
+        {
+            Some(word) => format!("{word}{}", chars.as_str()),
+            None => name,
+        },
     }
 }
 

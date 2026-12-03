@@ -2,9 +2,8 @@
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
-    clippy::float_cmp,
     clippy::wildcard_enum_match_arm,
-    reason = "tests panic to fail, compare exact values and pick the events they check"
+    reason = "tests panic to fail and pick the events they check"
 )]
 
 #[path = "support/link.rs"]
@@ -332,7 +331,8 @@ fn writes_without_a_recent_heartbeat_are_not_evaluated() {
         .unwrap();
     link.run();
     assert_eq!(result(&mut link, counter), ErrorNumber::CommandRejected);
-    assert_eq!(link.b.use_cases.failsafe_limit(), 4_200.0);
+    // Unchanged: still the configured value.
+    assert_eq!(Some(link.b.use_cases.failsafe_limit()), Some(4_200.0));
 }
 
 #[test]
