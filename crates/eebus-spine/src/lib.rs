@@ -51,6 +51,7 @@
 //! # let _ = remote;
 //! # Ok::<(), eebus_spine::DeviceError>(())
 //! ```
+#![doc(html_logo_url = "https://raw.githubusercontent.com/fran1215/eebus-rs/main/assets/logo.svg")]
 #![forbid(unsafe_code)]
 
 extern crate alloc;

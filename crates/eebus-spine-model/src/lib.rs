@@ -16,6 +16,7 @@
 //!
 //! The types implement serde. On the wire they must be encoded with `eebus-json`,
 //! which produces the EEBUS JSON form used inside SHIP.
+#![doc(html_logo_url = "https://raw.githubusercontent.com/fran1215/eebus-rs/main/assets/logo.svg")]
 #![forbid(unsafe_code)]
 
 mod generated;

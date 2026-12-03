@@ -53,6 +53,7 @@
 //! assert_eq!(json, r#"{"connectionHello":[{"phase":"ready"},{"waiting":60000}]}"#);
 //! assert_eq!(eebus_json::from_str::<Doc>(&json).unwrap(), doc);
 //! ```
+#![doc(html_logo_url = "https://raw.githubusercontent.com/fran1215/eebus-rs/main/assets/logo.svg")]
 #![forbid(unsafe_code)]
 
 extern crate alloc;

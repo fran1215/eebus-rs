@@ -16,6 +16,7 @@
 //!   exchanging SKIs by hand.
 //!
 //! Sockets, TLS and mDNS belong to a transport crate.
+#![doc(html_logo_url = "https://raw.githubusercontent.com/fran1215/eebus-rs/main/assets/logo.svg")]
 #![forbid(unsafe_code)]
 
 extern crate alloc;

@@ -1,0 +1,22 @@
+name: Feature request
+description: A use case, a specification feature or an API that eebus-rs should support.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you need
+      description: What you want to build, and what eebus-rs is missing for it.
+    validations:
+      required: true
+  - type: input
+    id: spec
+    attributes:
+      label: Specification
+      description: The use case or specification section, with its version.
+      placeholder: Limitation of Power Production (LPP) 1.0.0
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How the API could look, if you have an idea.
