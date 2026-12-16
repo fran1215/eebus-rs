@@ -84,11 +84,34 @@ A release is a pull request from `dev` to `main`:
    give `main` copies of the `dev` commits and make the next release conflict. The
    *Release* workflow (`.github/workflows/release.yml`) then tags the version on `main`,
    creates the GitHub release with the changelog section as notes, and publishes the crates
-   to crates.io if the repository has a `CARGO_REGISTRY_TOKEN` secret.
+   to crates.io.
 
 `scripts/prepare-release.sh` is what the workflow runs. It also works locally, and takes a
 version to set one by hand (e.g. `scripts/prepare-release.sh 1.0.0`). It needs
 [git-cliff](https://git-cliff.org/) and `jq`.
+
+### Publishing to crates.io
+
+The *Release* workflow publishes with `scripts/publish-crates.sh`, in dependency order.
+Crates already published at the version are left out, so the job can be run again after a
+failure. crates.io takes at most 5 new crates at once and then 1 every 10 minutes, and the
+script waits out that limit.
+
+The workflow authenticates with crates.io's
+[trusted publishing](https://crates.io/docs/trusted-publishing): crates.io accepts this
+repository's `release.yml` without a stored token. Each crate's page on crates.io lists it
+under *Settings → Trusted Publishing* (GitHub, owner `fran1215`, repository `eebus-rs`,
+workflow `release.yml`, no environment).
+
+Trusted publishing can't create crates, so the first release of a **new crate** needs a
+token:
+
+1. On crates.io, *Account Settings → API Tokens → New Token*, with the scopes
+   `publish-new` and `publish-update`, limited to the crate (or `eebus-*`), expiring soon.
+2. Add it to the repository as the Actions secret `CARGO_REGISTRY_TOKEN`. While it exists,
+   the workflow uses it instead of trusted publishing.
+3. After the release, add the trusted publisher to the new crate, delete the secret and
+   revoke the token.
 
 ## Regenerating the SPINE model
 
