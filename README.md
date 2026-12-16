@@ -4,7 +4,8 @@
 
 <p align="center">
   <a href="https://github.com/fran1215/eebus-rs/actions/workflows/ci.yml"><img src="https://github.com/fran1215/eebus-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/fran1215/eebus-rs/releases/latest"><img src="https://img.shields.io/github/v/release/fran1215/eebus-rs?sort=semver&label=release" alt="Latest release"></a>
+  <a href="https://crates.io/crates/eebus-tokio"><img src="https://img.shields.io/crates/v/eebus-tokio.svg?label=crates.io" alt="crates.io"></a>
+  <a href="https://docs.rs/eebus-tokio"><img src="https://img.shields.io/docsrs/eebus-tokio?label=docs.rs" alt="docs.rs"></a>
   <a href="#minimum-supported-rust-version"><img src="https://img.shields.io/badge/MSRV-1.87-orange" alt="MSRV 1.87"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
 </p>
@@ -54,16 +55,9 @@ request of the grid operator (§14a EnWG).
 
 ## Quick start
 
-eebus-rs is not on crates.io yet; depend on a release tag:
-
-```toml
-[dependencies]
-eebus-ship = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
-eebus-ship-tokio = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
-eebus-spine = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
-eebus-tokio = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
-eebus-usecases = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```sh
+cargo add eebus-tokio eebus-ship eebus-ship-tokio eebus-spine eebus-usecases
+cargo add tokio --features macros,rt-multi-thread
 ```
 
 A heat pump whose power consumption a control box may limit (LPC, Controllable System),
@@ -251,7 +245,6 @@ with its `hems` and `controlbox`; MPC) and NIBE's openeebus (pairing in both rol
 - [ ] SPINE persistence hooks for subscriptions and bindings
 - [ ] More use cases: Limitation of Power Production (LPP), Monitoring of Grid Connection
       Point (MGCP), e-mobility (EVCC, EVCEM, OPEV, OSCEV, ...)
-- [ ] Publishing to crates.io
 
 ## The specifications
 

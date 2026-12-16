@@ -6,9 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme.workspace = true
+readme = "README.md"
 keywords.workspace = true
-categories.workspace = true
+categories = ["network-programming", "asynchronous"]
 
 [features]
 # Build OpenSSL from source instead of linking the system library (cross-compiling).
