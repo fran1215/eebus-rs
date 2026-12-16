@@ -42,10 +42,17 @@ jobs:
       - name: Work out the release
         id: prepare
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          scripts/prepare-release.sh | tee prepare.log
-          tail -n 1 prepare.log >> "$GITHUB_OUTPUT"
+          # The log stays out of the checkout: the script needs a clean working tree.
+          log="$RUNNER_TEMP/prepare.log"
+          scripts/prepare-release.sh | tee "$log"
+          last=$(tail -n 1 "$log")
+          case "$last" in
+            version=*) echo "$last" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::scripts/prepare-release.sh ended with: $last"; exit 1 ;;
+          esac
       - name: Commit the release to dev
         if: steps.prepare.outputs.version != ''
         env:
