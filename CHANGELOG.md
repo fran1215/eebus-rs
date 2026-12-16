@@ -62,7 +62,7 @@ run them on tokio, OpenSSL and mDNS. Minimum Rust version: 1.87.
 
 ### Bug fixes
 
-- Pass clippy on Rust 1.100 ([dbf8499](https://github.com/fran1215/eebus-rs/commit/dbf84991e605bc6cbc2fdd6934c80a6758818de6))
+- Pass clippy on Rust 1.100 ([e43db06](https://github.com/fran1215/eebus-rs/commit/e43db06591e8ad1218ed060d7397a5a8f7da0dd6))
 
 ### Refactoring
 
@@ -74,7 +74,7 @@ run them on tokio, OpenSSL and mDNS. Minimum Rust version: 1.87.
 
 ### Build and CI
 
-- Add CI and release workflows, changelog for v0.1.0 ([8bd961e](https://github.com/fran1215/eebus-rs/commit/8bd961efc3d5039a415e1e8997212f201f9fc726))
+- Add CI and release workflows, changelog for v0.1.0 ([2a5b47a](https://github.com/fran1215/eebus-rs/commit/2a5b47a07bd217f1ad222dead1ec3af84d3328c2))
 
 ### Chores
 
