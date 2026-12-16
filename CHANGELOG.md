@@ -4,6 +4,30 @@ All notable changes to eebus-rs are documented here, grouped by the type of thei
 conventional commits. The crates follow [Semantic Versioning](https://semver.org/);
 before 1.0, minor versions may break the API.
 
+## [0.1.1] - 2026-12-16
+
+### Documentation
+
+- Full project documentation re-haul ([04133b5](https://github.com/fran1215/eebus-rs/commit/04133b5dff4888b9d93abe68411894764c6ed5d6))
+- Point the changelog at the rewritten commits ([135e16f](https://github.com/fran1215/eebus-rs/commit/135e16f36dc78b6ca485ee906838db3082099257))
+- A README for each crate on crates.io ([1fad741](https://github.com/fran1215/eebus-rs/commit/1fad74148cc803afccbfcaab694e4d91718275bf))
+
+### Build and CI
+
+- Dev branch workflow and changelog generated from commits ([7b131f2](https://github.com/fran1215/eebus-rs/commit/7b131f29c8a4d51352edac0184b6b3b7833b80e2))
+- Automate versions and releases from conventional commits ([20ecf4d](https://github.com/fran1215/eebus-rs/commit/20ecf4d0d6127edd6bf616497a32720404f91d12))
+- Publish to crates.io with trusted publishing ([9b8ae36](https://github.com/fran1215/eebus-rs/commit/9b8ae3662f7d08ccfc5ff59fb570f08f83240bf8))
+- Run the release script on a clean working tree ([444644a](https://github.com/fran1215/eebus-rs/commit/444644aac1b60a6f680ad3dad3b266b721637157))
+
+### Dependencies
+
+- **deps:** Update serde to 1.0.230 (1.0.229 is yanked) ([900c1ea](https://github.com/fran1215/eebus-rs/commit/900c1ea3f5973597a1872596a4596256d3a8cc53))
+
+### Chores
+
+- Update serde_json to 1.0.157 (RUSTSEC-2026-0649) ([41d7f41](https://github.com/fran1215/eebus-rs/commit/41d7f41b012c44c58538d6eed0b755db85e7eb28))
+
+
 ## [0.1.0] - 2026-12-03
 
 The first release: SHIP, SPINE and the first use cases, tested against eebus-go and
