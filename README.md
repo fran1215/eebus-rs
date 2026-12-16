@@ -1,159 +1,156 @@
-# eebus-rs
+<p align="center">
+  <img src="assets/banner.webp" alt="eebus-rs: the EEBUS protocol stack for Rust" width="100%">
+</p>
 
-[![CI](https://github.com/fran1215/eebus-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/fran1215/eebus-rs/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/fran1215/eebus-rs/actions/workflows/ci.yml"><img src="https://github.com/fran1215/eebus-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/fran1215/eebus-rs/releases/latest"><img src="https://img.shields.io/github/v/release/fran1215/eebus-rs?sort=semver&label=release" alt="Latest release"></a>
+  <a href="#minimum-supported-rust-version"><img src="https://img.shields.io/badge/MSRV-1.87-orange" alt="MSRV 1.87"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
+</p>
 
-A Rust implementation of the [EEBUS](https://www.eebus.org) protocol stack: **SHIP** (Smart Home IP,
-the secure transport) and **SPINE** (the device/feature data model and datagram protocol).
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#crates">Crates</a> ·
+  <a href="#examples">Examples</a> ·
+  <a href="#specification-coverage">Coverage</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-> **Status:** early development. SHIP, the SPINE protocol and the first use cases (LPC and MPC)
-> work end to end and have been tested against eebus-go. APIs will change.
+---
 
-## Design
+**eebus-rs** implements [EEBUS](https://www.eebus.org), the protocol that lets energy
+managers, heat pumps, wallboxes, batteries and grid control boxes talk to each other, in
+Rust: **SHIP** (the secure transport), **SPINE** (the device and data model) and the
+**use cases** built on them, such as limiting a heat pump's power consumption at the
+request of the grid operator (§14a EnWG).
 
-The protocol logic is **sans-IO**: the SHIP and SPINE crates are deterministic state machines that
-take bytes and timer events and return bytes and actions. They never touch sockets, clocks or
-threads. A separate transport crate binds them to tokio, OpenSSL and mDNS. This keeps the protocol
-logic testable without a network and portable to other runtimes or embedded targets (e.g.
-ESP32 with esp-idf) later.
+> [!NOTE]
+> eebus-rs is in early development and its APIs will change. SHIP, SPINE and the LPC and
+> MPC use cases work end to end and are tested against
+> [eebus-go](https://github.com/enbility/eebus-go) and NIBE's openeebus.
+
+## Features
+
+- **Sans-IO protocol cores.** SHIP, SPINE and the use cases are deterministic state
+  machines: bytes and timer events in, bytes and actions out. No sockets, clocks or
+  threads, so they are testable without a network and portable to other runtimes and to
+  embedded targets.
+- **Batteries-included transport.** `eebus-tokio` runs the whole stack on tokio: mDNS
+  discovery, TLS 1.2 with SKI-based trust (OpenSSL), WebSocket, reconnection, double
+  connection resolution and connection limits.
+- **SHIP 1.0.1.** Handshake, PIN verification in both directions (with persisted
+  brute-force penalties), access methods, TLS session resumption, and the **SHIP Pairing
+  Service** ("comfort pairing") with QR codes.
+- **SPINE 1.3.0.** Every data type, generated from the official XSDs; detailed and use case
+  discovery, subscriptions, bindings, write approval, and partial and delete updates
+  (restricted function exchange).
+- **Use cases.** Limitation of Power Consumption (LPC) and Monitoring of Power
+  Consumption (MPC), both actors each, combinable on one device.
+- **Everything the specifications allow, as options.** Optional features such as a PIN of
+  your own or pairing are opt-in settings, not left out.
+
+## Quick start
+
+eebus-rs is not on crates.io yet; depend on a release tag:
+
+```toml
+[dependencies]
+eebus-ship = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
+eebus-ship-tokio = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
+eebus-spine = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
+eebus-tokio = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
+eebus-usecases = { git = "https://github.com/fran1215/eebus-rs", tag = "v0.1.0" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+A heat pump whose power consumption a control box may limit (LPC, Controllable System),
+from [`examples/heat_pump.rs`](crates/eebus-tokio/examples/heat_pump.rs):
+
+```rust
+// SHIP: the node's certificate, SHIP ID and mDNS name.
+let identity = Identity::generate("Example heat pump")?;
+let ship = NodeConfig::new(identity, "EXAMPLE-HP-0001", "Example heat pump");
+
+// SPINE: a device with one heat pump entity, and the LPC actor on it. Without word
+// from the control box, the heat pump keeps below the 4.2 kW failsafe limit.
+let mut device = LocalDevice::new(
+    "d:_n:EXAMPLE_HP-0001",
+    Some(DeviceTypeType::HeatGenerationSystem),
+);
+device.add_entity(vec![1], LocalEntity::new(EntityTypeType::HeatPumpAppliance))?;
+let lpc = CsLpc::new(&mut device, &[1], CsLpcConfig::new(4_200.0))?;
+
+let config = EebusConfig { ship, device, spine: SpineConfig::default() };
+let mut node = EebusNode::with_use_cases(config, lpc).await?;
+node.register(control_box); // the SKI of the control box to trust
+
+while let Some(event) = node.next_event().await {
+    if let EebusEvent::UseCase(UseCaseEvent::CsLpc(CsEvent::StateChanged {
+        state,
+        power_limit,
+    })) = event
+    {
+        println!("{state:?}: keep below {power_limit:?} W");
+    }
+}
+```
+
+Building needs Rust 1.87 or later and the OpenSSL development files (`libssl-dev` and
+`pkg-config` on Debian and Ubuntu).
+
+## Architecture
 
 ```text
-                     application
-                          │
-  eebus-usecases ──── use case actors: LPC (Energy Guard, Controllable
-      │               System), MPC (Monitoring Appliance, Monitored Unit)  (sans-IO)
-  eebus-spine ─────── devices, entities, features, node management,
-      │               bindings, subscriptions, partial updates  (sans-IO)
-  eebus-spine-model ─ SPINE data types generated from the official XSDs
-                          │  SPINE datagram as SHIP `data` payload, protocolId "ee1.0"
-  eebus-ship ──────── SHIP messages + connection state machines  (sans-IO)
-      │                CMI → Hello → Protocol handshake → PIN → data exchange / close
-  eebus-ship-tokio ── mDNS (_ship._tcp), TCP, TLS 1.2 with SKI-based trust,
-                      WebSocket subprotocol "ship"              (tokio)
-  eebus-json ──────── EEBUS JSON encoding (SHIP TS chapter 11), used by SHIP and SPINE
+                       your application
+                              │
+  eebus-tokio ─────────── EebusNode: SPINE over SHIP connections, with use cases   (tokio)
+      │
+  eebus-usecases ──────── LPC (Energy Guard, Controllable System),
+      │                   MPC (Monitoring Appliance, Monitored Unit)              (sans-IO)
+  eebus-spine ─────────── devices, entities, features, discovery, subscriptions,
+      │                   bindings, partial updates                               (sans-IO)
+  eebus-spine-model ───── SPINE 1.3.0 data types, generated from the XSDs
+                              │  SPINE datagrams as SHIP `data`, protocolId "ee1.0"
+  eebus-ship-tokio ────── ShipNode: mDNS, TCP, TLS 1.2, WebSocket, pairing        (tokio)
+      │
+  eebus-ship ──────────── SHIP messages, connection state machine, node policy,
+      │                   Pairing Service                                         (sans-IO)
+  eebus-json ──────────── EEBUS JSON encoding (SHIP TS chapter 11)
 ```
 
 ## Crates
 
-| Crate | Status | Purpose |
-| ----- | ------ | ------- |
-| [`eebus-json`](crates/eebus-json) | ✅ usable | Serde support for EEBUS JSON, where every XSD complex type is an array of single-key objects (`{"a":[{"b":1},{"c":2}]}`). |
-| [`eebus-ship`](crates/eebus-ship) | ✅ sans-IO core | SHIP messages and framing, SKI and PIN types, TXT records, the connection state machine (CMI → Hello → handshake → PIN → data exchange → close), the connection policy of a node (`Peers`), and the SHIP Pairing Service (requests, digests, QR codes, the devA evaluator). |
-| [`eebus-ship-tokio`](crates/eebus-ship-tokio) | ✅ usable | SHIP over the network: `ShipNode` (connection management, pairing), node identity (certificate, SKI, fingerprint), TLS 1.2 with OpenSSL, WebSocket, keepalive, mDNS announce/browse. |
-| [`eebus-spine-model`](crates/eebus-spine-model) | ✅ generated | All SPINE 1.3.0 data types (datagram, commands, every function), generated from the XSDs. |
-| [`eebus-spine`](crates/eebus-spine) | ✅ sans-IO core | SPINE engine: local device model, detailed and use case discovery, message counters and results, subscriptions, bindings, write approval, restricted function exchange (partial and delete), the data received from remote devices. |
-| [`eebus-usecases`](crates/eebus-usecases) | 🚧 LPC, MPC | Use case actors on top of the engine: Limitation of Power Consumption (Energy Guard; Controllable System with the full state machine and failsafe handling) and Monitoring of Power Consumption (Monitoring Appliance, Monitored Unit). |
-| [`eebus-tokio`](crates/eebus-tokio) | ✅ usable | `EebusNode`: SPINE over SHIP connections with the use cases, the full stack for applications. |
-| [`spine-codegen`](tools/spine-codegen) | tool | Generates `eebus-spine-model` from the XSDs (not published). |
+| Crate | Purpose |
+| ----- | ------- |
+| [`eebus-tokio`](crates/eebus-tokio) | **Start here.** `EebusNode`: a SPINE device with use cases, talking over SHIP connections. |
+| [`eebus-usecases`](crates/eebus-usecases) | Use case actors: LPC (Energy Guard; Controllable System with the full state machine and failsafe handling) and MPC (Monitoring Appliance, Monitored Unit). |
+| [`eebus-spine`](crates/eebus-spine) | The SPINE engine: local device model, discovery, message counters and results, subscriptions, bindings, write approval, restricted function exchange, the data of remote devices. |
+| [`eebus-spine-model`](crates/eebus-spine-model) | All SPINE 1.3.0 data types, generated from the XSDs by [`spine-codegen`](tools/spine-codegen). |
+| [`eebus-ship-tokio`](crates/eebus-ship-tokio) | `ShipNode`: connection management and pairing over the network; node identity (certificate, SKI, fingerprint); TLS, WebSocket, keepalive, mDNS. |
+| [`eebus-ship`](crates/eebus-ship) | SHIP messages and framing, SKI and PIN, TXT records, the connection state machine, the connection policy of a node, and the Pairing Service (requests, digests, QR codes). |
+| [`eebus-json`](crates/eebus-json) | Serde support for EEBUS JSON, where every XSD complex type is an array of single-key objects. |
 
-## Roadmap
+## Examples
 
-**Milestone 1: SHIP link to a real peer.** Complete a SHIP connection with an existing
-implementation (e.g. [eebus-go](https://github.com/enbility/eebus-go)) and exchange `data` frames.
+| Example | What it shows |
+| ------- | ------------- |
+| [`heat_pump`](crates/eebus-tokio/examples/heat_pump.rs) | The quick start: a Controllable System that follows a control box's limits. |
+| [`lpc`](crates/eebus-tokio/examples/lpc.rs) | Both sides of LPC and MPC: `eg`, a control box that limits every heat pump it finds, and `cs`, a heat pump that accepts limits and reports its power. |
+| [`eebus_node`](crates/eebus-tokio/examples/eebus_node.rs) | A node that prints the devices, entities, features and use cases of every peer. |
+| [`ship_node`](crates/eebus-ship-tokio/examples/ship_node.rs) | SHIP only: a `ShipNode` that prints every connection event. |
+| [`pairing`](crates/eebus-ship-tokio/examples/pairing.rs) | The SHIP Pairing Service, either side: `listen` (devA, shows its QR code) and `announce` (devZ). |
+| [`qr_code`](crates/eebus-ship-tokio/examples/qr_code.rs) | A node's SHIP QR code in the terminal, or as an SVG to print. |
 
-- [x] EEBUS JSON encoding
-- [x] SHIP messages (Tables 13–25) and wire framing
-- [x] SKI and PIN parsing and formatting
-- [x] Connection state machine: CMI, Hello (with prolongation), Protocol handshake, PIN
-      verification, Access methods, Close
-- [x] PIN verification in both directions: the peer's PIN, and an optional PIN for this node
-      (required/optional, brute-force penalties that the application persists, SHIP TS 13.4.4.3.4)
-- [x] Certificates: self-signed node certificate generation, SKI derivation (RFC 3280 method 1)
-- [x] Transport: TLS 1.2 with both SHIP cipher suites (the mandatory AES-128-CBC-SHA256 and
-      AES-128-GCM-SHA256), 1024-byte records, SKI-based trust, WebSocket subprotocol `ship`,
-      ping/pong keepalive, mDNS announce/browse
-- [x] Interop test against eebus-go (v0.7.0 `cmd/hems`): discovery both ways, TLS, SHIP up to data
-      exchange in both roles, access methods, SPINE `data` frames, keepalive
-- [x] Node: connection policy (`Peers`, sans-IO) and `ShipNode` — registration and reconnection
-      with growing random delays (SHIP TS 5, 6), retry rules after Hello abort and
-      `removedConnection`, double connections by SKI (SHIP TS 12.2.2), connection limits (SHIP TS
-      8.1), auto accept (SHIP TS 12.3.1.1), mDNS TTL and name conflicts (SHIP TS 7)
-- [x] TLS session resumption in both roles (SHIP TS 9.6)
-- [x] SHIP Pairing Service 1.0.0 ("comfort pairing"): QR codes (Annex A.1), `addCu` requests over
-      mDNS (`_shippairing._tcp`) with HMAC-SHA256 digests, the devA evaluator with replay history
-      and 15-minute reactivation, trust by certificate fingerprint; tested against the Annex A
-      vectors and against NIBE's openeebus in both roles
-- [ ] SHIP 1.0.1 trust details: auto accept as a user-triggered window of at most 2 minutes for
-      one key (§12.3.1.1), trust levels (§12.3.2)
+<details>
+<summary><b>Limiting a heat pump with eebus-go</b></summary>
 
-**Milestone 2: SPINE basics.**
-
-- [x] Data model generated from the SPINE 1.3.0 XSDs
-- [x] Device/entity/feature model, message counters, acknowledgements, result handling, response
-      timeouts
-- [x] Detailed discovery (with runtime changes), use case discovery, subscriptions with
-      notifications, bindings, destination list
-- [x] `EebusNode`: SPINE over SHIP; tested against eebus-go (discovery and use cases in both
-      directions, NodeManagement subscriptions)
-- [x] Restricted function exchange (SPINE TS 5.3.4): partial and delete writes and notifications
-      with selectors and elements, applied to any list function; partial reads are answered in
-      full, as the specification permits
-- [ ] Persistence hooks for subscriptions and bindings
-
-**Milestone 3: Use cases.** Actors that applications combine on one device (`UseCase` trait,
-tuples of actors), driven by the engine's events and timers.
-
-- [x] Limitation of Power Consumption (LPC) 1.0.0: Energy Guard and Controllable System, with
-      the CS state machine (init, limited, unlimited/controlled, failsafe, unlimited/autonomous),
-      heartbeats, failsafe values and nominal maximum, following the LPC test specification 1.0.1
-- [x] Monitoring of Power Consumption (MPC) 1.0.0: Monitoring Appliance and Monitored Unit, all
-      five scenarios
-- [x] Tested against eebus-go v0.7.0: our EG with its `hems` (CS), our CS with its `controlbox`
-      (EG), our MU with its MPC Monitoring Appliance
-- [ ] More use cases: Limitation of Power Production (LPP), Monitoring of Grid Connection Point
-      (MGCP), e-mobility (EVCC, EVCEM, OPEV, OSCEV, ...)
-
-## Specifications
-
-This implementation follows:
-
-- EEBUS SHIP TS *Smart Home IP*, v1.0.1
-- EEBUS SPINE TS *Protocol Specification*, v1.3.0
-- EEBUS SPINE TS *Resource Specification* and data model XSDs (`EEBus_SPINE_TS_*.xsd`), needed for
-  code generation
-
-The specifications are © EEBus Initiative e.V. and available from
-[eebus.org](https://www.eebus.org/media-downloads/), subject to the EEBus terms of use, so this
-repository does not include them. Building and testing do not need them; to regenerate the SPINE
-model, download the SPINE XSDs into `doc/XSDs/` (git ignores `doc/*.pdf` and `doc/XSDs/`).
-
-## Development
-
-```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-cargo fmt --all
-```
-
-CI runs these on every push and pull request, plus a build with the minimum Rust version,
-`cargo deny check` (licenses, advisories, sources; see `deny.toml`) and `cargo package` for every
-crate. Dependabot proposes dependency and action updates weekly.
-
-The minimum supported Rust version is 1.87 (edition 2024). Lints are configured in the workspace
-`Cargo.toml` (clippy `pedantic` and `cargo` plus a set of restriction lints, and `missing_docs`);
-silence a lint only with `#[expect(..., reason = "...")]`, never `#[allow]`.
-
-The mDNS test needs multicast networking and is ignored by default:
-`cargo test -p eebus-ship-tokio -- --ignored`.
-
-### Trying it against eebus-go
-
-`crates/eebus-ship-tokio/examples/ship_node.rs` is a `ShipNode` that prints every event. Run it
-with the SKI of the peer to trust, then start eebus-go's demo HEMS with the SKI it printed (without
-spaces); `go run ./cmd/hems 4712` without further arguments prints a certificate and key to use.
-
-```sh
-cargo run -p eebus-ship-tokio --example ship_node -- 4711 ./ship-node <eebus-go SKI>
-go run ./cmd/hems 4712 <ship_node SKI> hems.crt hems.key   # in eebus-go
-```
-
-Both sides find each other via mDNS and connect; whichever connects first wins, and a double
-connection is resolved as SHIP TS 12.2.2 describes.
-
-`crates/eebus-tokio/examples/lpc.rs` runs the LPC and MPC actors: `eg` is a control box (Energy
-Guard and Monitoring Appliance) that limits every Controllable System it finds, `cs` a heat pump
-(Controllable System and Monitored Unit) that accepts limits and reports its power. Pair `eg` with
-eebus-go's `cmd/hems`, and `cs` with its `cmd/controlbox`:
+The `lpc` example pairs with eebus-go's demos: `eg` with its `cmd/hems` (a Controllable
+System), `cs` with its `cmd/controlbox` (an Energy Guard). Each side prints its SKI; give it
+to the other, without spaces. `go run ./cmd/hems 4712` without further arguments prints a
+certificate and key to use.
 
 ```sh
 cargo run -p eebus-tokio --example lpc -- eg 4711 ./lpc-node <hems SKI>
@@ -163,58 +160,126 @@ cargo run -p eebus-tokio --example lpc -- cs 4711 ./lpc-node <controlbox SKI>
 go run ./cmd/controlbox 4713 <lpc SKI> controlbox.crt controlbox.key
 ```
 
-### Trying the SHIP Pairing Service
+Both sides find each other via mDNS and connect; whichever connects first wins, and a
+double connection is resolved as SHIP TS 12.2.2 describes. `ship_node` and `eebus_node`
+take the same arguments without the role.
 
-`crates/eebus-ship-tokio/examples/pairing.rs` runs either side. `listen` is devA: it prints its
-QR code (SHIP ID, fingerprint, secret) and accepts one request. `announce` is devZ: it asks devA
-for trust with that QR code, or with its SHIP ID, fingerprint and secret.
+</details>
+
+<details>
+<summary><b>Pairing two devices with a QR code</b></summary>
+
+`listen` is devA: it prints its QR code (SHIP ID, fingerprint, secret) and accepts one
+pairing request. `announce` is devZ: it asks devA for trust with that QR code.
 
 ```sh
 cargo run -p eebus-ship-tokio --example pairing -- listen 4721 ./pair-a
 cargo run -p eebus-ship-tokio --example pairing -- announce 4722 ./pair-z '<QR code of devA>'
 ```
 
-`crates/eebus-ship-tokio/examples/qr_code.rs` shows a node's SHIP QR code in the terminal (black on
-white, so phones can scan it from the screen) and can write it as an SVG to print, with the module
-size and quiet zone of SHIP TS 12.6. It uses the same state directory as `pairing listen`, or shows
-any QR code text given with `--text`:
+`qr_code` shows the QR code of the node in a state directory, black on white so phones can
+scan it from the screen, and can write it as an SVG with the module size and quiet zone of
+SHIP TS 12.6. `--text` shows any QR code text instead:
 
 ```sh
 cargo run -p eebus-ship-tokio --example qr_code -- ./pair-a pair-a.svg
 cargo run -p eebus-ship-tokio --example qr_code -- --text 'SHIP;SKI:...;ENDSHIP;'
 ```
 
-### Releasing
+</details>
 
-1. Set the new version in `[workspace.package]` and in the `eebus-*` entries of
-   `[workspace.dependencies]` in `Cargo.toml`.
-2. Move the entries under `## [Unreleased]` in `CHANGELOG.md` to a section for the version.
-3. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+## Specification coverage
 
-The tag starts `.github/workflows/release.yml`: it checks that the tag matches the workspace
-version, runs the checks, creates the GitHub release with the changelog section as notes, and
-publishes the crates to crates.io if the repository has a `CARGO_REGISTRY_TOKEN` secret.
+| Specification | Version | Status |
+| ------------- | ------- | ------ |
+| SHIP TS *Smart Home IP* | 1.0.1 | ✅ Complete, except the 1.0.1 trust details below |
+| SHIP *Pairing Service* | 1.0.0 | ✅ Complete, tested against the Annex A vectors |
+| SPINE TS *Protocol Specification* | 1.3.0 | ✅ Complete, except persistence hooks |
+| SPINE *Resource Specification* (data model) | 1.3.0 | ✅ Generated from the XSDs |
+| Limitation of Power Consumption (LPC) | 1.0.0 | ✅ Both actors, per the LPC test specification 1.0.1 |
+| Monitoring of Power Consumption (MPC) | 1.0.0 | ✅ Both actors, all five scenarios |
 
-### Regenerating the SPINE model
+**Interoperability** is tested against eebus-go v0.7.0 (SHIP and SPINE in both roles; LPC
+with its `hems` and `controlbox`; MPC) and NIBE's openeebus (pairing in both roles).
 
-`crates/eebus-spine-model/src/generated.rs` and `generated/` are produced by `tools/spine-codegen` from the SPINE XSDs
-and must not be edited by hand. After changing the generator or the XSDs (downloaded into `doc/XSDs/`), run:
+<details>
+<summary><b>Detailed coverage</b></summary>
 
-```sh
-cargo run -p spine-codegen -- doc/XSDs crates/eebus-spine-model/src/generated
-```
+**SHIP**
 
-The generator rejects XSD constructs it does not support instead of guessing, and its output is
-deterministic, so a regeneration with unchanged inputs produces no diff.
+- EEBUS JSON encoding, SHIP messages (Tables 13–25) and wire framing
+- Connection state machine: CMI, Hello (with prolongation), protocol handshake, PIN
+  verification, access methods, close
+- PIN verification in both directions: the peer's PIN, and an optional PIN for this node
+  (required or optional, brute-force penalties that the application persists, SHIP TS
+  13.4.4.3.4)
+- Self-signed node certificates, SKI derivation (RFC 3280 method 1)
+- TLS 1.2 with both SHIP cipher suites (AES-128-CBC-SHA256 and AES-128-GCM-SHA256),
+  1024-byte records, SKI-based trust, session resumption in both roles (SHIP TS 9.6)
+- WebSocket subprotocol `ship`, ping/pong keepalive, mDNS announce and browse
+- Node policy: registration and reconnection with growing random delays (SHIP TS 5, 6), retry
+  rules after Hello abort and `removedConnection`, double connections by SKI (SHIP TS 12.2.2),
+  connection limits (SHIP TS 8.1), auto accept (SHIP TS 12.3.1.1), mDNS TTL and name conflicts
+  (SHIP TS 7)
+- Pairing Service 1.0.0: QR codes (Annex A.1), `addCu` requests over mDNS
+  (`_shippairing._tcp`) with HMAC-SHA256 digests, the devA evaluator with replay history and
+  15-minute reactivation, trust by certificate fingerprint
+
+**SPINE**
+
+- Device, entity and feature model; message counters, acknowledgements, results, response
+  timeouts
+- Detailed discovery (with runtime changes), use case discovery, subscriptions with
+  notifications, bindings, destination list
+- Restricted function exchange (SPINE TS 5.3.4): partial and delete writes and notifications
+  with selectors and elements, for any list function; partial reads are answered in full, as
+  the specification permits
+
+**Use cases**
+
+- LPC 1.0.0: Energy Guard and Controllable System, with the CS state machine (init, limited,
+  unlimited/controlled, failsafe, unlimited/autonomous), heartbeats, failsafe values and
+  nominal maximum
+- MPC 1.0.0: Monitoring Appliance and Monitored Unit
+
+</details>
+
+### Roadmap
+
+- [ ] SHIP 1.0.1 trust details: auto accept as a user-triggered window of at most 2 minutes
+      for one key (§12.3.1.1), trust levels (§12.3.2)
+- [ ] SPINE persistence hooks for subscriptions and bindings
+- [ ] More use cases: Limitation of Power Production (LPP), Monitoring of Grid Connection
+      Point (MGCP), e-mobility (EVCC, EVCEM, OPEV, OSCEV, ...)
+- [ ] Publishing to crates.io
+
+## The specifications
+
+eebus-rs follows SHIP TS 1.0.1, the SHIP Pairing Service 1.0.0, SPINE TS 1.3.0 and the use
+case specifications named above. They are © EEBus Initiative e.V. and available from
+[eebus.org](https://www.eebus.org/media-downloads/) under the EEBus terms of use, so this
+repository does not include them. Building and testing do not need them; regenerating the
+SPINE model needs the XSDs (see [CONTRIBUTING.md](CONTRIBUTING.md#regenerating-the-spine-model)).
+
+## Minimum supported Rust version
+
+Rust 1.87 (edition 2024). CI builds every change with it.
+
+## Contributing
+
+Bug reports, interoperability results and pull requests are welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for building, testing, the commit convention and how
+releases work, and [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
-at your option.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this
-project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any
-additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual
+licensed as above, without any additional terms or conditions.
 
-The EEBUS specifications and XSDs are © EEBus Initiative e.V.; they are not part of this repository
-and not covered by this license.
+EEBUS is a trademark of EEBus Initiative e.V. eebus-rs is an independent project, not
+affiliated with or endorsed by the EEBus Initiative. The specifications and XSDs are not
+part of this repository and not covered by this license.

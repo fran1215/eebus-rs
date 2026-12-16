@@ -1,14 +1,22 @@
-# Releases a version when its tag is pushed, e.g. `v0.1.0`:
+# Releases the version in Cargo.toml when it reaches main without a tag, which happens
+# when a release pull request (release-pr.yml) is merged. A version tag pushed by hand
+# releases that version the same way.
 #
-# 1. checks that the tag matches the workspace version and that everything passes,
-# 2. creates the GitHub release with the notes of that version from CHANGELOG.md,
+# 1. checks that the commit is on main, that it carries the version and its changelog
+#    section, and that everything passes,
+# 2. tags it and creates the GitHub release with the changelog section as notes,
 # 3. publishes the crates to crates.io, if the repository has a CARGO_REGISTRY_TOKEN
 #    secret; otherwise this step is skipped and can be run again once it exists.
 name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -17,25 +25,57 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  verify:
-    name: Verify
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The version to release, if any
+        id: plan
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "eebus-ship") | .version')
+          release=true
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version"
+              exit 1
+            fi
+          elif git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+            echo "::notice::v$version is released already: nothing to release."
+            release=false
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: The tag matches the workspace version
+      - name: The commit is on main
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 --locked \
-            | jq -r '.packages[] | select(.name == "eebus-ship") | .version')
-          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main: merge dev into main first"
             exit 1
           fi
       - name: The changelog has notes for this version
-        run: grep -q "^## \[${GITHUB_REF_NAME#v}\]" CHANGELOG.md
+        run: grep -q "^## \[$VERSION\]" CHANGELOG.md
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
@@ -43,34 +83,38 @@ jobs:
 
   github:
     name: GitHub release
-    needs: verify
+    needs: [plan, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - name: Release notes from CHANGELOG.md
         run: |
-          awk -v version="${GITHUB_REF_NAME#v}" '
+          awk -v version="$VERSION" '
             /^## \[/ { if (found) exit; found = index($0, "[" version "]") > 0; next }
             /^\[[^]]*\]: / { next }
             found
           ' CHANGELOG.md > notes.md
           test -s notes.md
-      - name: Create the release
+      - name: Tag and release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           prerelease=""
-          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" \
-            --title "eebus-rs ${GITHUB_REF_NAME}" \
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          # Creates the tag on this commit, or uses the tag that was pushed.
+          gh release create "v$VERSION" \
+            --target "$GITHUB_SHA" \
+            --title "eebus-rs v$VERSION" \
             --notes-file notes.md \
-            --verify-tag $prerelease
+            $prerelease
 
   crates-io:
     name: Publish to crates.io
-    needs: verify
+    needs: [plan, verify]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

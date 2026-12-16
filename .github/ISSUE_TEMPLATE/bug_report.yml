@@ -1,0 +1,47 @@
+name: Bug report
+description: Something doesn't work as the specification or the documentation says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! For security issues, please use [private reporting](https://github.com/fran1215/eebus-rs/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: A test, a short program, or the steps and the example used.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: eebus-rs version or commit
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: peer
+    attributes:
+      label: Other device or implementation
+      description: The peer involved, if any, and its version.
+      placeholder: eebus-go v0.7.0 cmd/hems
+  - type: input
+    id: spec
+    attributes:
+      label: Specification section
+      description: The SHIP, SPINE or use case section that describes the expected behaviour, if you know it.
+      placeholder: SHIP TS 1.0.1, 13.4.4.1
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: tracing output or the exchanged messages. Remove PINs, pairing secrets and private keys.
+      render: text
