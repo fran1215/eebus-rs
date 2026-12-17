@@ -48,6 +48,31 @@ pub struct SpineConfig {
     /// also bounds what devices that change their address leave behind. Default:
     /// 4096; `None` is unlimited.
     pub max_relations: Option<NonZeroUsize>,
+    /// Maximum number of entities kept of a remote device's detailed discovery;
+    /// further ones are ignored. Partial notifications add entities (SPINE TS
+    /// 7.1.5), so a device could otherwise grow its description without end.
+    /// Default: 256; `None` is unlimited.
+    pub max_remote_entities: Option<NonZeroUsize>,
+    /// Maximum number of features kept of a remote device's detailed discovery, of
+    /// all its entities together; further ones are ignored. Default: 4096; `None` is
+    /// unlimited.
+    pub max_remote_features: Option<NonZeroUsize>,
+}
+
+/// How much of a remote device's detailed discovery is kept.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DiscoveryLimits {
+    pub(crate) entities: Option<NonZeroUsize>,
+    pub(crate) features: Option<NonZeroUsize>,
+}
+
+impl SpineConfig {
+    const fn discovery_limits(&self) -> DiscoveryLimits {
+        DiscoveryLimits {
+            entities: self.max_remote_entities,
+            features: self.max_remote_features,
+        }
+    }
 }
 
 impl Default for SpineConfig {
@@ -58,6 +83,8 @@ impl Default for SpineConfig {
             latency: Duration::from_secs(2),
             max_relations_per_device: NonZeroUsize::new(256),
             max_relations: NonZeroUsize::new(4096),
+            max_remote_entities: NonZeroUsize::new(256),
+            max_remote_features: NonZeroUsize::new(4096),
         }
     }
 }
@@ -109,8 +136,9 @@ pub enum Event {
     UseCases(RemoteId),
     /// A remote device is no longer connected ([`Spine::disconnected`]).
     Disconnected(RemoteId),
-    /// Reply to a read sent with [`Spine::read`]. The data is also kept in
-    /// [`RemoteFeature::data`](crate::RemoteFeature::data).
+    /// Reply to a read sent with [`Spine::read`] that still waits for it. The data
+    /// is also kept in [`RemoteFeature::data`](crate::RemoteFeature::data), where a
+    /// late or unsolicited reply only updates it.
     Reply {
         /// The device that replied.
         remote: RemoteId,
@@ -138,7 +166,10 @@ pub enum Event {
         /// filters (SPINE TS 5.3.4).
         restricted: bool,
     },
-    /// The result (acknowledgement) of a request sent by this node.
+    /// The result (acknowledgement) of a request this node sent to `remote` and that
+    /// still waits for it. Results for other requests, e.g. ones that timed out or
+    /// went to another device, are ignored; a result without `errorNumber` counts as
+    /// [`ErrorNumber::GeneralError`].
     Result {
         /// The device that answered.
         remote: RemoteId,
@@ -825,8 +856,9 @@ impl Spine {
         )]
         match data {
             DataChoiceGroup::NodeManagementDetailedDiscoveryData(discovery) => {
+                let limits = self.config.discovery_limits();
                 if let Some(state) = self.remotes.get_mut(&remote) {
-                    state.device.replace(&discovery);
+                    state.device.replace(&discovery, limits);
                 }
                 self.emit(Event::Discovered(remote));
                 if pending == Some(Pending::Discovery) && self.config.auto_discovery {
@@ -841,7 +873,8 @@ impl Spine {
             }
             data => {
                 self.store(remote, &request.source, &data, &cmd.filter);
-                if let Some(request_counter) = reference {
+                // Only a read that waits for it gets a reply event.
+                if let (Some(request_counter), Some(_)) = (reference, pending) {
                     self.emit(Event::Reply {
                         remote,
                         request: request_counter,
@@ -877,11 +910,12 @@ impl Spine {
         )]
         match data {
             DataChoiceGroup::NodeManagementDetailedDiscoveryData(discovery) => {
+                let limits = self.config.discovery_limits();
                 if let Some(state) = self.remotes.get_mut(&remote) {
                     if partial {
-                        state.device.apply(&discovery, true);
+                        state.device.apply(&discovery, true, limits);
                     } else {
-                        state.device.replace(&discovery);
+                        state.device.replace(&discovery, limits);
                     }
                 }
                 self.emit(Event::Discovered(remote));
@@ -962,38 +996,44 @@ impl Spine {
         let Some(reference) = reference else {
             return;
         };
-        let (error, description) = match cmd.data {
-            Some(DataChoiceGroup::ResultData(result)) => (
-                ErrorNumber::from(result.error_number.unwrap_or(0)),
-                result.description,
-            ),
-            _ => (ErrorNumber::NoError, None),
-        };
         let remote = request.remote;
         let ours = self
             .pending
             .get(&reference)
             .is_some_and(|(id, _, _)| *id == remote);
-        if let Some((_, _, pending)) = ours.then(|| self.pending.remove(&reference)).flatten() {
-            if error.is_success() {
-                match pending {
-                    Pending::Subscribe(relation) => {
-                        self.own_subscriptions.insert(relation);
-                    }
-                    Pending::Unsubscribe(relation) => {
-                        self.own_subscriptions.remove(&relation);
-                    }
-                    Pending::Bind(relation) => {
-                        self.own_bindings.insert(relation);
-                    }
-                    Pending::Unbind(relation) => {
-                        self.own_bindings.remove(&relation);
-                    }
-                    Pending::Read
-                    | Pending::Discovery
-                    | Pending::UseCases
-                    | Pending::Acknowledgement => {}
+        // A device can only answer what this node asked it.
+        let Some((_, _, pending)) = ours.then(|| self.pending.remove(&reference)).flatten() else {
+            return;
+        };
+        // SPINE TS 5.2.5.2: the error number is mandatory; without one, the
+        // request did not succeed.
+        let (error, description) = match cmd.data {
+            Some(DataChoiceGroup::ResultData(result)) => (
+                result
+                    .error_number
+                    .map_or(ErrorNumber::GeneralError, ErrorNumber::from),
+                result.description,
+            ),
+            _ => (ErrorNumber::GeneralError, None),
+        };
+        if error.is_success() {
+            match pending {
+                Pending::Subscribe(relation) => {
+                    self.own_subscriptions.insert(relation);
                 }
+                Pending::Unsubscribe(relation) => {
+                    self.own_subscriptions.remove(&relation);
+                }
+                Pending::Bind(relation) => {
+                    self.own_bindings.insert(relation);
+                }
+                Pending::Unbind(relation) => {
+                    self.own_bindings.remove(&relation);
+                }
+                Pending::Read
+                | Pending::Discovery
+                | Pending::UseCases
+                | Pending::Acknowledgement => {}
             }
         }
         self.emit(Event::Result {
