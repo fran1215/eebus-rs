@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/*"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.87"
 license = "MIT OR Apache-2.0"
@@ -13,12 +13,12 @@ keywords = ["eebus", "ship", "spine", "smart-home", "energy"]
 categories = ["network-programming", "embedded"]
 
 [workspace.dependencies]
-eebus-json = { path = "crates/eebus-json", version = "0.1.1" }
-eebus-ship = { path = "crates/eebus-ship", version = "0.1.1" }
-eebus-ship-tokio = { path = "crates/eebus-ship-tokio", version = "0.1.1" }
-eebus-spine = { path = "crates/eebus-spine", version = "0.1.1" }
-eebus-spine-model = { path = "crates/eebus-spine-model", version = "0.1.1" }
-eebus-usecases = { path = "crates/eebus-usecases", version = "0.1.1" }
+eebus-json = { path = "crates/eebus-json", version = "0.1.2" }
+eebus-ship = { path = "crates/eebus-ship", version = "0.1.2" }
+eebus-ship-tokio = { path = "crates/eebus-ship-tokio", version = "0.1.2" }
+eebus-spine = { path = "crates/eebus-spine", version = "0.1.2" }
+eebus-spine-model = { path = "crates/eebus-spine-model", version = "0.1.2" }
+eebus-usecases = { path = "crates/eebus-usecases", version = "0.1.2" }
 
 serde = { version = "1", features = ["derive"] }
 # `preserve_order`: XSD sequences are ordered, so object members must keep declaration order.
