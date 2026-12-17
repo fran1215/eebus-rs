@@ -613,7 +613,10 @@ impl CsLpc {
         self.limit = limit;
         self.events.push_back(CsEvent::LimitChanged(limit));
         if limit.active {
-            self.timers.limit = limit.duration.map(|duration| now + duration);
+            // A duration beyond what `Instant` can count has no end.
+            self.timers.limit = limit
+                .duration
+                .and_then(|duration| now.checked_add(duration));
             self.enter(spine, LpcState::Limited, now);
         } else {
             self.enter(spine, LpcState::UnlimitedControlled, now);

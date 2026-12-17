@@ -220,6 +220,21 @@ fn energy_guard_controls_the_consumption() {
 }
 
 #[test]
+fn a_limit_longer_than_the_clock_has_no_end() {
+    let mut link = Link::new(energy_guard(), heat_pump(config()));
+    // About 300 billion years, more than `Instant` can count.
+    let forever = Duration::from_secs(10_000_000_000_000_000_000);
+    assert_eq!(
+        write_limit(&mut link, limit(5_000.0, Some(forever))),
+        ErrorNumber::NoError
+    );
+    assert_eq!(link.b.use_cases.state(), LpcState::Limited);
+    link.advance(Duration::from_secs(24 * HOURS));
+    assert_eq!(link.b.use_cases.state(), LpcState::Limited);
+    assert_eq!(link.b.use_cases.power_limit(), Some(5_000.0));
+}
+
+#[test]
 fn failsafe_state_ends_when_the_heartbeat_returns_without_a_limit() {
     let mut link = Link::new(energy_guard(), heat_pump(config()));
     assert_eq!(

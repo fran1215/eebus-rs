@@ -111,6 +111,8 @@ struct Pair {
     now: Instant,
     cem: Node,
     evse: Node,
+    /// Applied to the JSON of every datagram in transit.
+    rewrite: fn(String) -> String,
 }
 
 fn encode(datagram: &DatagramType) -> String {
@@ -126,6 +128,11 @@ fn decode(json: &str) -> DatagramType {
 
 impl Pair {
     fn new(config: &SpineConfig) -> Self {
+        Self::rewriting(config, core::convert::identity)
+    }
+
+    /// A pair whose datagrams are changed by `rewrite` on the way.
+    fn rewriting(config: &SpineConfig, rewrite: fn(String) -> String) -> Self {
         let now = Instant::now();
         let mut cem = Spine::new(cem(), config.clone());
         let mut evse = Spine::new(evse(), config.clone());
@@ -145,6 +152,7 @@ impl Pair {
                 sent: Vec::new(),
                 events: Vec::new(),
             },
+            rewrite,
         };
         pair.pump();
         pair
@@ -152,6 +160,7 @@ impl Pair {
 
     /// Delivers datagrams in both directions until nothing is left.
     fn pump(&mut self) {
+        let rewrite = self.rewrite;
         loop {
             let mut progress = false;
             for (from, to) in [(0, 1), (1, 0)] {
@@ -164,7 +173,7 @@ impl Pair {
                     progress = true;
                     match output {
                         Output::Send { datagram, .. } => {
-                            let json = encode(&datagram);
+                            let json = rewrite(encode(&datagram));
                             receiver.spine.handle_datagram(
                                 receiver.remote,
                                 decode(&json),
@@ -507,6 +516,45 @@ fn requests_without_answer_time_out() {
             request: read
         }))
     );
+}
+
+#[test]
+fn a_response_delay_beyond_the_clock_means_no_timeout() {
+    // The EVSE's server features announce about 300 billion years.
+    let mut pair = Pair::rewriting(&SpineConfig::default(), |json| {
+        json.replace(
+            r#"{"role":"server"}"#,
+            r#"{"role":"server"},{"maxResponseDelay":"PT10000000000000000000S"}"#,
+        )
+    });
+    let (now, remote) = (pair.now, pair.cem.remote);
+    let announced = pair
+        .cem
+        .spine
+        .remote(remote)
+        .and_then(|device| device.feature(&evse_feature(1)))
+        .and_then(|feature| feature.max_response_delay);
+    assert_eq!(
+        announced,
+        Some(Duration::from_secs(10_000_000_000_000_000_000))
+    );
+    pair.cem
+        .spine
+        .read(
+            remote,
+            &cem_feature(1),
+            &evse_feature(1),
+            &FunctionType::MeasurementListData,
+            now,
+        )
+        .unwrap();
+    // The read is never delivered, and never times out.
+    while pair.cem.spine.poll_output().is_some() {}
+    assert_eq!(pair.cem.spine.poll_timeout(), None);
+    pair.cem
+        .spine
+        .handle_timeout(now + Duration::from_secs(365 * 86_400));
+    assert_eq!(pair.cem.spine.poll_output(), None);
 }
 
 #[test]

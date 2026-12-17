@@ -241,8 +241,9 @@ pub struct Spine {
     remotes: BTreeMap<RemoteId, Remote>,
     next_remote: u64,
     msg_counter: u64,
-    /// Requests waiting for a reply or result: by `msgCounter`.
-    pending: BTreeMap<u64, (RemoteId, Instant, Pending)>,
+    /// Requests waiting for a reply or result: by `msgCounter`, with their deadline
+    /// (`None`: the server's response delay is beyond what `Instant` can count).
+    pending: BTreeMap<u64, (RemoteId, Option<Instant>, Pending)>,
     /// Remote clients subscribed to local server features.
     subscriptions: BTreeSet<Relation>,
     /// Remote clients bound to local server features.
@@ -331,7 +332,7 @@ impl Spine {
     pub fn poll_timeout(&self) -> Option<Instant> {
         self.pending
             .values()
-            .map(|(_, deadline, _)| *deadline)
+            .filter_map(|(_, deadline, _)| *deadline)
             .min()
     }
 
@@ -361,7 +362,7 @@ impl Spine {
         let expired: Vec<u64> = self
             .pending
             .iter()
-            .filter(|(_, (_, deadline, _))| *deadline <= now)
+            .filter(|(_, (_, deadline, _))| deadline.is_some_and(|deadline| deadline <= now))
             .map(|(counter, _)| *counter)
             .collect();
         for request in expired {
@@ -642,10 +643,9 @@ impl Spine {
                 ack,
             },
         );
-        self.pending.insert(
-            counter,
-            (remote, now + delay + self.config.latency, pending),
-        );
+        // The delay comes from the remote device and may be too long to count.
+        let deadline = now.checked_add(delay.saturating_add(self.config.latency));
+        self.pending.insert(counter, (remote, deadline, pending));
         Ok(counter)
     }
 

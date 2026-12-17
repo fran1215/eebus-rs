@@ -8,11 +8,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /// Parses an `xs:duration` without years and months, e.g. `PT10S` or `P1DT2H`, as
-/// used for `maxResponseDelay`.
+/// used for `maxResponseDelay`. Unlike `xs:duration`, every unit may have a
+/// fraction, e.g. `PT0.5H`. Durations longer than [`Duration::MAX`] are refused.
 #[must_use]
 pub fn parse_duration(text: &str) -> Option<Duration> {
     let text = text.strip_prefix('P')?;
-    let (date, time) = text.split_once('T').unwrap_or((text, ""));
+    let (date, time) = match text.split_once('T') {
+        // A `T` must be followed by at least one time component.
+        Some((_, "")) => return None,
+        Some(parts) => parts,
+        None => (text, ""),
+    };
+    if date.is_empty() && time.is_empty() {
+        return None;
+    }
     let mut seconds = 0.0;
     for (part, units) in [
         (date, &[('D', 86_400.0)][..]),
@@ -21,7 +30,7 @@ pub fn parse_duration(text: &str) -> Option<Duration> {
         let mut rest = part;
         for (unit, factor) in units {
             if let Some((number, tail)) = rest.split_once(*unit) {
-                seconds += number.parse::<f64>().ok()? * factor;
+                seconds += unsigned_decimal(number)? * factor;
                 rest = tail;
             }
         }
@@ -30,6 +39,17 @@ pub fn parse_duration(text: &str) -> Option<Duration> {
         }
     }
     Duration::try_from_secs_f64(seconds).ok()
+}
+
+/// A number of an `xs:duration`: digits with an optional fraction, e.g. `5`, `0.5`,
+/// `.5` or `5.`, but no sign, exponent, `inf` or `NaN` as `f64` parsing accepts.
+fn unsigned_decimal(text: &str) -> Option<f64> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if (whole.is_empty() && fraction.is_empty()) || !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// Formats a duration as `xs:duration` with days, hours, minutes and seconds, e.g.
@@ -108,7 +128,11 @@ pub fn parse_date_time(text: &str) -> Option<SystemTime> {
         let (clock, zone) = time.split_at(position);
         let sign = if zone.starts_with('-') { -1 } else { 1 };
         let (hours, minutes) = zone.get(1..)?.split_once(':')?;
-        let minutes = hours.parse::<i64>().ok()? * 60 + minutes.parse::<i64>().ok()?;
+        // xs:dateTime: at most 14 hours from UTC.
+        let minutes = match (hours.parse::<i64>().ok()?, minutes.parse::<i64>().ok()?) {
+            (hours @ 0..=13, minutes @ 0..=59) | (hours @ 14, minutes @ 0) => hours * 60 + minutes,
+            _ => return None,
+        };
         (clock, sign * minutes * 60)
     } else {
         (time, 0)
@@ -132,8 +156,10 @@ pub fn parse_date_time(text: &str) -> Option<SystemTime> {
     if !valid {
         return None;
     }
-    let since_epoch =
-        days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second - offset;
+    // The year is unbounded, so the day count may overflow; the rest is in range.
+    let since_epoch = days_from_civil(year, month, day)?
+        .checked_mul(86_400)?
+        .checked_add(hour * 3_600 + minute * 60 + second - offset)?;
     let whole = Duration::from_secs(since_epoch.unsigned_abs());
     let start = if since_epoch >= 0 {
         UNIX_EPOCH.checked_add(whole)
@@ -143,15 +169,20 @@ pub fn parse_date_time(text: &str) -> Option<SystemTime> {
     start?.checked_add(Duration::from_nanos(nanos))
 }
 
-/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
+/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm), or
+/// `None` if they overflow. `month` and `day` must be in range.
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    let year = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);
     let month_index = if month > 2 { month - 3 } else { month + 9 };
     let day_of_year = (153 * month_index + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    era.checked_mul(146_097)?.checked_add(day_of_era - 719_468)
 }
 
 /// The date of a day since 1970-01-01 (H. Hinnant's algorithm).
@@ -190,6 +221,22 @@ mod tests {
     }
 
     #[test]
+    fn durations_need_xs_duration_numbers() {
+        // Fractions are accepted on every unit, not only on seconds.
+        assert_eq!(parse_duration("PT0.5H"), Some(Duration::from_secs(1_800)));
+        assert_eq!(parse_duration("PT.5S"), Some(Duration::from_millis(500)));
+        assert_eq!(parse_duration("PT5.S"), Some(Duration::from_secs(5)));
+        for text in [
+            "P", "PT", "P1DT", "PTS", "PT.S", "PT1e3S", "PTinfS", "PTNaNS", "PT-5S", "PT+5S",
+            "P1DT-1H", "PT 5S", "PT1.2.3S",
+        ] {
+            assert_eq!(parse_duration(text), None, "{text}");
+        }
+        // Beyond `Duration::MAX`.
+        assert_eq!(parse_duration("PT100000000000000000000S"), None);
+    }
+
+    #[test]
     fn formats_durations() {
         assert_eq!(format_duration(Duration::ZERO), "PT0S");
         assert_eq!(format_duration(Duration::from_secs(7_200)), "PT2H");
@@ -220,5 +267,25 @@ mod tests {
         );
         assert_eq!(parse_date_time("2026-13-01T00:00:00Z"), None);
         assert_eq!(parse_date_time("PT2M"), None);
+    }
+
+    #[test]
+    fn out_of_range_date_times_are_refused() {
+        assert_eq!(
+            parse_date_time("2026-12-03T12:13:20+14:00"),
+            Some(UNIX_EPOCH + Duration::from_secs(1_796_300_000 - 14 * 3_600))
+        );
+        for text in [
+            // The year overflows the day count.
+            "999999999999999999-01-01T00:00:00Z",
+            "9223372036854775807-12-31T00:00:00Z",
+            // xs:dateTime zones are at most 14 hours away from UTC.
+            "2026-12-03T12:13:20+14:01",
+            "2026-12-03T12:13:20-15:00",
+            "2026-12-03T12:13:20+01:60",
+            "2026-12-03T12:13:20+999999999999999999:00",
+        ] {
+            assert_eq!(parse_date_time(text), None, "{text}");
+        }
     }
 }
