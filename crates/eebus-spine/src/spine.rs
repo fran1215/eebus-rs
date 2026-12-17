@@ -5,6 +5,7 @@ mod node_management;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use core::fmt;
+use core::num::NonZeroUsize;
 use core::time::Duration;
 use std::time::Instant;
 
@@ -21,8 +22,10 @@ use crate::{
 /// SPINE TS 5.2.5.3: `defaultMaxResponseDelay`.
 const DEFAULT_MAX_RESPONSE_DELAY: Duration = Duration::from_secs(10);
 
-/// Settings of [`Spine`].
+/// Settings of [`Spine`]. Start from [`SpineConfig::default`] and change the fields
+/// you need; more may be added.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SpineConfig {
     /// Read the detailed discovery and the use cases of every connected device, and
     /// subscribe to its `NodeManagement` to learn about changes (SPINE TS 7.1, 7.5).
@@ -34,6 +37,17 @@ pub struct SpineConfig {
     /// Added to the response delay of a server before a request times out, for the
     /// latency of the transport (SPINE TS 5.2.5.3). Default: 2 s.
     pub latency: Duration,
+    /// Maximum number of subscriptions and bindings that the client features of one
+    /// remote device hold on local server features, counted together (SPINE TS 7.3,
+    /// 7.4). Further requests are rejected with `CommandRejected`. A device can name
+    /// any number of client features, and each subscription costs memory and a
+    /// notification on every change. Default: 256; `None` is unlimited.
+    pub max_relations_per_device: Option<NonZeroUsize>,
+    /// Maximum number of subscriptions and bindings of all remote devices together.
+    /// They are kept while devices are disconnected (SPINE TS 7.3.1, 7.4.1), so this
+    /// also bounds what devices that change their address leave behind. Default:
+    /// 4096; `None` is unlimited.
+    pub max_relations: Option<NonZeroUsize>,
 }
 
 impl Default for SpineConfig {
@@ -42,6 +56,8 @@ impl Default for SpineConfig {
             auto_discovery: true,
             first_msg_counter: 1,
             latency: Duration::from_secs(2),
+            max_relations_per_device: NonZeroUsize::new(256),
+            max_relations: NonZeroUsize::new(4096),
         }
     }
 }

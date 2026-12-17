@@ -2,6 +2,7 @@
 //! bindings and the destination list (SPINE TS 7).
 
 use alloc::collections::BTreeSet;
+use core::num::NonZeroUsize;
 use std::time::Instant;
 
 use eebus_spine_model::{
@@ -359,6 +360,13 @@ impl Spine {
                 return self.acknowledge(request, ErrorNumber::CommandRejected, None);
             }
         }
+        let held = match kind {
+            Kind::Subscription => self.subscriptions.contains(&relation),
+            Kind::Binding => self.bindings.contains(&relation),
+        };
+        if !held && !self.room_for_relation(&relation) {
+            return self.acknowledge(request, ErrorNumber::CommandRejected, None);
+        }
         let relations = match kind {
             Kind::Subscription => &mut self.subscriptions,
             Kind::Binding => &mut self.bindings,
@@ -372,6 +380,20 @@ impl Spine {
             };
             self.emit(event);
         }
+    }
+
+    /// Whether remote clients may hold another relation like `relation`
+    /// ([`SpineConfig::max_relations_per_device`], [`SpineConfig::max_relations`]).
+    fn room_for_relation(&self, relation: &Relation) -> bool {
+        let held = || self.subscriptions.iter().chain(&self.bindings);
+        let below = |limit: Option<NonZeroUsize>, count: usize| {
+            limit.is_none_or(|limit| count < limit.get())
+        };
+        let of_device = held()
+            .filter(|held| held.client.device == relation.client.device)
+            .count();
+        below(self.config.max_relations_per_device, of_device)
+            && below(self.config.max_relations, held().count())
     }
 
     /// The relation a request asks for, if it is valid: the client is on the
