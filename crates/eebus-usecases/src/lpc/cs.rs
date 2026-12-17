@@ -40,6 +40,12 @@ const WRITE_AFTER_HEARTBEAT: Duration = Duration::from_secs(60);
 /// The states without control end after this time without a heartbeat and a limit
 /// (LPC-TS-022/1, LPC-TS-022/2).
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(120);
+/// The EG waits this long for the result of a write: the default response delay
+/// (SPINE TS 5.2.5.3), as the CS announces no other. A limit the application has not
+/// approved or rejected by then is withdrawn.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Limits waiting for approval at once; further ones are rejected with `Overload`.
+const MAX_PENDING: usize = 16;
 
 /// How the CS decides about limits that an EG writes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,12 +55,16 @@ pub enum Approval {
     #[default]
     Automatic,
     /// Valid limits wait for [`CsLpc::approve`] or [`CsLpc::reject`], announced with
-    /// [`CsEvent::LimitRequested`]. Answer within the response delay (10 s).
+    /// [`CsEvent::LimitRequested`]. Answer within the response delay (10 s): then
+    /// the limit is withdrawn ([`CsEvent::LimitRequestWithdrawn`]), the EG gets
+    /// `Timeout`, and the CS goes on as after a rejection.
     Application,
 }
 
-/// Settings of a [`CsLpc`].
+/// Settings of a [`CsLpc`]. Start from [`CsLpcConfig::new`] and change the fields you
+/// need; more may be added.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CsLpcConfig {
     /// The failsafe consumption active power limit in W, used after a start and in
     /// the failsafe state (LPC-TS-011, LPC-TS-017). Pass the value an EG last wrote
@@ -179,6 +189,9 @@ pub enum CsEvent {
     },
     /// An EG wrote a limit: approve or reject it ([`Approval::Application`]).
     LimitRequested(PendingLimit),
+    /// A limit waiting for approval can no longer be approved or rejected: the
+    /// response delay passed, or its EG disconnected.
+    LimitRequestWithdrawn(u64),
     /// The limit changed because an EG wrote it.
     LimitChanged(LoadLimit),
     /// An EG changed the failsafe limit; keep it persistently (LPC-TS-044) and
@@ -205,6 +218,8 @@ struct Pending {
     /// The limit function after the write.
     data: DataChoiceGroup,
     limit: LoadLimit,
+    /// The EG stops waiting for the result.
+    deadline: Instant,
 }
 
 /// The local features of the use case.
@@ -583,6 +598,13 @@ impl CsLpc {
         match self.config.approval {
             Approval::Automatic => self.accept_limit(spine, request, result, limit, now),
             Approval::Application => {
+                if self.pending.len() >= MAX_PENDING {
+                    return spine.reject_write(
+                        request,
+                        ErrorNumber::Overload,
+                        Some("too many limits wait for approval".to_owned()),
+                    );
+                }
                 let id = self.next_pending;
                 self.next_pending = self.next_pending.wrapping_add(1);
                 self.pending.insert(
@@ -591,6 +613,7 @@ impl CsLpc {
                         request: request.clone(),
                         data: result,
                         limit,
+                        deadline: now + APPROVAL_TIMEOUT,
                     },
                 );
                 self.events
@@ -621,6 +644,23 @@ impl CsLpc {
         } else {
             self.enter(spine, LpcState::UnlimitedControlled, now);
         }
+    }
+
+    /// Removes the pending limits that `ends` selects and reports them withdrawn.
+    fn withdraw(&mut self, ends: impl Fn(&Pending) -> bool) -> Vec<Pending> {
+        let ids: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| ends(pending))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| {
+                let pending = self.pending.remove(&id)?;
+                self.events.push_back(CsEvent::LimitRequestWithdrawn(id));
+                Some(pending)
+            })
+            .collect()
     }
 
     /// A limit after a heartbeat was not accepted: control starts without a limit
@@ -854,6 +894,10 @@ impl UseCase for CsLpc {
             self.events
                 .push_back(CsEvent::EnergyGuardDisconnected(partner));
         }
+        if let Event::Disconnected(remote) = event {
+            // Nobody waits for their result any more.
+            drop(self.withdraw(|pending| pending.request.remote == *remote));
+        }
         #[expect(
             clippy::wildcard_enum_match_arm,
             reason = "the use case only needs these events"
@@ -875,6 +919,21 @@ impl UseCase for CsLpc {
                 data,
                 filters,
             } => {
+                let ours = request.destination == self.features.load_control
+                    || request.destination == self.features.configuration;
+                if ours
+                    && self
+                        .energy_guards
+                        .owner(request.remote, &request.source)
+                        .is_none()
+                {
+                    spine.reject_write(
+                        request,
+                        ErrorNumber::CommandRejected,
+                        Some("not an Energy Guard".to_owned()),
+                    );
+                    return ControlFlow::Break(());
+                }
                 if request.destination == self.features.load_control {
                     self.limit_written(spine, request, data, filters, now);
                     return ControlFlow::Break(());
@@ -892,6 +951,17 @@ impl UseCase for CsLpc {
     fn handle_timeout(&mut self, spine: &mut Spine, now: Instant) {
         if let Some(heartbeat) = &mut self.heartbeat {
             heartbeat.handle_timeout(spine, now);
+        }
+        let expired = self.withdraw(|pending| pending.deadline <= now);
+        for pending in &expired {
+            spine.reject_write(
+                &pending.request,
+                ErrorNumber::Timeout,
+                Some("not approved in time".to_owned()),
+            );
+        }
+        if !expired.is_empty() {
+            self.limit_not_accepted(spine, now);
         }
         let due = |deadline: Option<Instant>| deadline.is_some_and(|deadline| deadline <= now);
         match self.state {
@@ -939,6 +1009,7 @@ impl UseCase for CsLpc {
             self.heartbeat.as_ref().and_then(Heartbeat::poll_timeout),
             state,
             self.heartbeat_deadline(),
+            self.pending.values().map(|pending| pending.deadline).min(),
         ]
         .into_iter()
         .flatten()

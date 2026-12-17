@@ -6,7 +6,8 @@
 //!
 //! - Scenario 1: the EG writes the active power consumption limit (APCL), with an
 //!   optional duration, and activates or deactivates it. The CS accepts or rejects
-//!   it.
+//!   it, and takes limits and failsafe values only from the entities that announce
+//!   the EG actor.
 //! - Scenario 2: failsafe values. The CS falls back to the failsafe consumption
 //!   active power limit (FCAPL) when it loses the EG, for at least the failsafe
 //!   duration minimum (2 to 24 hours). The EG may change both.
