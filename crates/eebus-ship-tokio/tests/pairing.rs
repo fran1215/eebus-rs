@@ -37,9 +37,10 @@ fn config(name: &str, mdns: bool) -> NodeConfig {
             device_type: None,
             model: None,
         }),
-        peers: PeersConfig {
-            retry_delays: vec![millis(0)..millis(50), millis(50)..millis(100)],
-            ..PeersConfig::default()
+        peers: {
+            let mut peers = PeersConfig::default();
+            peers.retry_delays = vec![millis(0)..millis(50), millis(50)..millis(100)];
+            peers
         },
         ..NodeConfig::new(identity, ship_id, "test")
     }

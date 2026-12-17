@@ -56,19 +56,29 @@ pub enum Role {
 }
 
 /// Connection parameters. Durations outside the ranges permitted by SHIP TS
-/// (Table 1) are clamped into them.
+/// (Table 1) are clamped into them; durations too long for the clock to count end
+/// about a century from now.
+///
+/// Start from [`Config::new`] and change the fields you need; more may be added.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Config {
     /// Whether the peer is trusted from the start. If not, the Hello state stays
     /// "pending" (asking the peer for more time as needed) until [`Connection::trust`]
-    /// or [`Connection::close`] is called.
+    /// or [`Connection::close`] is called, or [`Config::trust_timeout`] ends.
     pub trusted: bool,
+    /// How long an untrusted peer may wait in the Hello state for
+    /// [`Connection::trust`] before the connection is closed with
+    /// [`CloseReason::HelloTimeout`]. Default: 10 minutes. `None` waits as long as
+    /// the peer grants prolongations, which an unknown device can do forever.
+    pub trust_timeout: Option<Duration>,
     /// `CmiTimeout`: 10-30 s, default 30 s.
     pub cmi_timeout: Duration,
     /// `T_hello_init`, also used as `T_hello_inc`: 60-240 s, default 120 s.
     pub hello_timeout: Duration,
-    /// Number of Hello prolongation requests from the peer to grant. At least 2;
-    /// `None` (default) grants all of them.
+    /// Number of Hello prolongation requests from the peer to grant, each for
+    /// [`Config::hello_timeout`]. At least 2; default 10. `None` grants all of them,
+    /// which lets the peer hold the connection in the Hello state forever.
     pub max_prolongations: Option<u32>,
     /// `maxTime` announced when closing the connection, default 500 ms.
     pub close_timeout: Duration,
@@ -95,9 +105,10 @@ impl Config {
     pub fn new(ship_id: impl Into<String>) -> Self {
         Self {
             trusted: false,
+            trust_timeout: Some(Duration::from_secs(10 * 60)),
             cmi_timeout: Duration::from_secs(30),
             hello_timeout: Duration::from_secs(120),
-            max_prolongations: None,
+            max_prolongations: Some(10),
             close_timeout: Duration::from_millis(500),
             access_methods: AccessMethods {
                 id: ship_id.into(),
@@ -260,6 +271,8 @@ enum State {
 #[derive(Debug, Default)]
 struct Timers {
     cmi: Option<Instant>,
+    /// An untrusted peer's time in the Hello state ends ([`Config::trust_timeout`]).
+    trust: Option<Instant>,
     wait_for_ready: Option<Instant>,
     send_prolongation: Option<Instant>,
     prolongation_reply: Option<Instant>,
@@ -277,6 +290,7 @@ impl Timers {
     fn next(&self) -> Option<Instant> {
         [
             self.cmi,
+            self.trust,
             self.wait_for_ready,
             self.send_prolongation,
             self.prolongation_reply,
@@ -300,6 +314,17 @@ fn expired(timer: &mut Option<Instant>, now: Instant) -> bool {
     } else {
         false
     }
+}
+
+/// About a century: the deadline of durations too long for [`Instant`] to count.
+const FOREVER: Duration = Duration::from_secs(100 * 365 * 86_400);
+
+/// `now + duration` for a configured or stored duration, which may be too long to
+/// count: such a deadline is a century away instead of a panic.
+fn later(now: Instant, duration: Duration) -> Instant {
+    now.checked_add(duration)
+        .or_else(|| now.checked_add(FOREVER))
+        .unwrap_or(now)
 }
 
 /// Milliseconds for `waiting` / `maxTime` elements.
@@ -444,7 +469,7 @@ impl Connection {
                     max_time: Some(millis(self.config.close_timeout)),
                     reason: Some(reason),
                 }));
-                self.timers.close = Some(now + self.config.close_timeout);
+                self.timers.close = Some(later(now, self.config.close_timeout));
                 self.state = State::Closing(reason);
             }
             State::Hello => self.hello_abort(CloseReason::LocalAbort),

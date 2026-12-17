@@ -253,10 +253,8 @@ fn smaller_ski_does_nothing_if_the_peer_resolves_it() {
 
 #[test]
 fn connection_limits_reserve_one_connection_per_role() {
-    let config = PeersConfig {
-        max_connections: NonZeroUsize::new(3),
-        ..PeersConfig::default()
-    };
+    let mut config = PeersConfig::default();
+    config.max_connections = NonZeroUsize::new(3);
     let mut sim = Sim::new(config);
     // At most 2 as server: the third connection must stay possible as client.
     sim.open(ski(1), Role::Server);
@@ -276,10 +274,8 @@ fn connection_limits_reserve_one_connection_per_role() {
 
 #[test]
 fn a_single_connection_limit_allows_either_role() {
-    let config = PeersConfig {
-        max_connections: NonZeroUsize::new(1),
-        ..PeersConfig::default()
-    };
+    let mut config = PeersConfig::default();
+    config.max_connections = NonZeroUsize::new(1);
     let mut sim = Sim::new(config);
     assert!(sim.peers.can_accept());
     let id = sim.open(ski(1), Role::Server);
@@ -303,10 +299,8 @@ fn a_single_connection_limit_allows_either_role() {
 
 #[test]
 fn auto_accept_registers_with_one_node_and_accepts_unknown_ones() {
-    let config = PeersConfig {
-        auto_accept: true,
-        ..PeersConfig::default()
-    };
+    let mut config = PeersConfig::default();
+    config.auto_accept = true;
     let mut sim = Sim::new(config);
     sim.peers.discovered(ski(1), endpoint(1), false, sim.now);
     sim.peers.discovered(ski(2), endpoint(2), true, sim.now);

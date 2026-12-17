@@ -8,7 +8,7 @@
 use core::time::Duration;
 use std::time::Instant;
 
-use super::{CloseReason, Connection, State, expired, millis};
+use super::{CloseReason, Connection, State, expired, later, millis};
 use crate::message::ShipMessage;
 use crate::model::{ConnectionHello, ConnectionHelloPhase, ControlMessage};
 
@@ -45,6 +45,13 @@ impl Connection {
     /// `SME_HELLO_STATE_READY_INIT` / `SME_HELLO_STATE_PENDING_INIT`.
     pub(super) fn enter_hello(&mut self, now: Instant) {
         self.state = State::Hello;
+        // Not a SHIP timer: an untrusted peer could otherwise keep the connection
+        // in the Hello state forever.
+        self.timers.trust = self
+            .config
+            .trust_timeout
+            .filter(|_| !self.hello.trusted)
+            .map(|timeout| later(now, timeout));
         self.timers.wait_for_ready = Some(now + self.config.hello_timeout);
         self.timers.send_prolongation = None;
         self.timers.prolongation_reply = None;
@@ -137,7 +144,7 @@ impl Connection {
         {
             self.hello.prolongations_granted += 1;
             if let Some(deadline) = &mut self.timers.wait_for_ready {
-                *deadline += self.config.hello_timeout;
+                *deadline = later(*deadline, self.config.hello_timeout);
             }
         }
     }
@@ -147,7 +154,8 @@ impl Connection {
         if self.state != State::Hello {
             return;
         }
-        if expired(&mut self.timers.wait_for_ready, now)
+        if expired(&mut self.timers.trust, now)
+            || expired(&mut self.timers.wait_for_ready, now)
             || expired(&mut self.timers.prolongation_reply, now)
         {
             return self.hello_abort(CloseReason::HelloTimeout);
@@ -175,6 +183,7 @@ impl Connection {
             return;
         }
         self.hello.trusted = true;
+        self.timers.trust = None;
         if self.state != State::Hello {
             // Still in CMI: Hello will start in READY.
             return;

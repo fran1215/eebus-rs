@@ -13,7 +13,7 @@
 use core::time::Duration;
 use std::time::Instant;
 
-use super::{CloseReason, CommandError, Config, Connection, Event, State, expired};
+use super::{CloseReason, CommandError, Config, Connection, Event, State, expired, later};
 use crate::NodePin;
 use crate::message::ShipMessage;
 use crate::model::{
@@ -167,7 +167,7 @@ impl Connection {
         // first (SME_PIN_STATE_CHECK_BUSY_WAIT).
         if let Some(check) = self.pin.own.check() {
             if !check.attempts.penalty.is_zero() {
-                self.timers.penalty = Some(now + check.attempts.penalty);
+                self.timers.penalty = Some(later(now, check.attempts.penalty));
             }
         }
         self.send_own_pin_state();
@@ -252,7 +252,7 @@ impl Connection {
         self.emit(Event::PinAttempts(attempts));
         if !attempts.penalty.is_zero() {
             // SME_PIN_STATE_CHECK_BUSY_INIT.
-            self.timers.penalty = Some(now + attempts.penalty);
+            self.timers.penalty = Some(later(now, attempts.penalty));
             self.send_own_pin_state();
         }
     }
@@ -308,7 +308,10 @@ impl Connection {
     /// requires, unless that time is already running.
     fn start_pin_input_timer(&mut self, now: Instant) {
         if self.timers.pin_input.is_none() {
-            self.timers.pin_input = self.config.pin_input_timeout.map(|timeout| now + timeout);
+            self.timers.pin_input = self
+                .config
+                .pin_input_timeout
+                .map(|timeout| later(now, timeout));
         }
     }
 
