@@ -1,6 +1,7 @@
 //! Two SPINE engines talk to each other through EEBUS JSON, with a simulated clock.
 #![expect(clippy::unwrap_used, reason = "test helpers panic to fail the test")]
 
+use core::num::NonZeroUsize;
 use core::time::Duration;
 use std::time::Instant;
 
@@ -483,6 +484,44 @@ fn a_second_binding_is_rejected() {
         result_of(&pair.cem.events, second),
         Some(ErrorNumber::CommandRejected)
     );
+}
+
+#[test]
+fn subscriptions_and_bindings_beyond_the_limits_are_rejected() {
+    let mut per_device = SpineConfig::default();
+    per_device.max_relations_per_device = NonZeroUsize::new(2);
+    let mut total = SpineConfig::default();
+    total.max_relations = NonZeroUsize::new(2);
+    for config in [per_device, total] {
+        let mut pair = Pair::new(&config);
+        let (now, remote) = (pair.now, pair.cem.remote);
+        // The discovery subscribed the CEM's NodeManagement: one relation is held.
+        assert_eq!(pair.evse.spine.subscriptions().count(), 1);
+        let subscribe = |pair: &mut Pair| {
+            let request = pair
+                .cem
+                .spine
+                .subscribe(remote, &cem_feature(1), &evse_feature(1), now)
+                .unwrap();
+            pair.pump();
+            result_of(&pair.cem.events, request)
+        };
+        assert_eq!(subscribe(&mut pair), Some(ErrorNumber::NoError));
+        let bind = pair
+            .cem
+            .spine
+            .bind(remote, &cem_feature(2), &evse_feature(2), now)
+            .unwrap();
+        pair.pump();
+        assert_eq!(
+            result_of(&pair.cem.events, bind),
+            Some(ErrorNumber::CommandRejected),
+            "{config:?}"
+        );
+        assert_eq!(pair.evse.spine.bindings().count(), 0);
+        // A relation already held can be asked for again.
+        assert_eq!(subscribe(&mut pair), Some(ErrorNumber::NoError));
+    }
 }
 
 #[test]
