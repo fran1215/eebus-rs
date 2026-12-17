@@ -408,10 +408,9 @@ mod tests {
     const SKI: Ski = Ski::from_bytes([7; 20]);
 
     fn config() -> Config {
-        Config {
-            trusted: true,
-            ..Config::new("TEST-NODE")
-        }
+        let mut config = Config::new("TEST-NODE");
+        config.trusted = true;
+        config
     }
 
     async fn websockets() -> (WebSocketStream<DuplexStream>, WebSocketStream<DuplexStream>) {

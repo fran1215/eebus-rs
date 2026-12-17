@@ -43,8 +43,10 @@ const DOUBLE_CONNECTION_GRACE: Duration = Duration::from_secs(3);
 /// timeout of SHIP TS 10.4 plus a margin.
 const DOUBLE_CONNECTION_PING_WAIT: Duration = Duration::from_secs(11);
 
-/// Settings of [`Peers`].
+/// Settings of [`Peers`]. Start from [`PeersConfig::default`] and change the fields
+/// you need; more may be added.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PeersConfig {
     /// Maximum number of simultaneous connections (SHIP TS 8.1); `None` is unlimited.
     pub max_connections: Option<NonZeroUsize>,
@@ -193,7 +195,8 @@ struct Connection {
 pub struct Peers {
     own_ski: Ski,
     config: PeersConfig,
-    /// Every node seen, registered or connected.
+    /// The nodes that are registered, announced, connecting or connected; see
+    /// [`Peers::forget_if_unused`].
     known: BTreeMap<Ski, Peer>,
     connections: BTreeMap<ConnectionId, Connection>,
     next_id: u64,
@@ -266,6 +269,7 @@ impl Peers {
                 });
             }
         }
+        self.forget_if_unused(ski);
     }
 
     /// A node was announced via mDNS, or its announcement changed (SHIP TS 7).
@@ -295,6 +299,7 @@ impl Peers {
             self.auto_candidate = None;
             self.choose_auto_candidate(now);
         }
+        self.forget_if_unused(ski);
     }
 
     /// Whether an incoming connection may be accepted now (SHIP TS 8.1). If not, close
@@ -311,6 +316,7 @@ impl Peers {
             peer.connecting = false;
         }
         self.schedule(ski, now);
+        self.forget_if_unused(ski);
     }
 
     /// The TLS and WebSocket handshakes with `ski` completed; SHIP is about to start.
@@ -324,15 +330,16 @@ impl Peers {
         role: Role,
         now: Instant,
     ) -> Result<Admission, ConnectionLimit> {
+        // An outgoing connection counted as client while it was being established.
+        // A refused one leaves no trace.
+        if role == Role::Server && !self.has_room(Role::Server) {
+            return Err(ConnectionLimit);
+        }
         let peer = self.known.entry(ski).or_default();
         if role == Role::Client {
             peer.connecting = false;
         }
         let registered = peer.registered;
-        // An outgoing connection counted as client while it was being established.
-        if role == Role::Server && !self.has_room(Role::Server) {
-            return Err(ConnectionLimit);
-        }
         let trust = if registered {
             PeerTrust::Registered
         } else if self.config.auto_accept {
@@ -436,14 +443,23 @@ impl Peers {
         }
         // A free slot may allow waiting attempts.
         let skis: Vec<Ski> = self.known.keys().copied().collect();
-        for ski in skis {
-            self.schedule(ski, now);
+        for other in skis {
+            self.schedule(other, now);
         }
+        self.forget_if_unused(ski);
     }
 
     /// Processes expired timers.
     pub fn handle_timeout(&mut self, now: Instant) {
-        let skis: Vec<Ski> = self.known.keys().copied().collect();
+        let due = |deadline: Option<Instant>| deadline.is_some_and(|deadline| deadline <= now);
+        let skis: Vec<Ski> = self
+            .known
+            .iter()
+            .filter(|(_, peer)| {
+                due(peer.next_attempt) || due(peer.double_check.map(|(due, _)| due))
+            })
+            .map(|(ski, _)| *ski)
+            .collect();
         for ski in skis {
             self.double_check_step(ski, now);
             self.attempt(ski, now);
@@ -463,6 +479,22 @@ impl Peers {
             .flat_map(|peer| [peer.next_attempt, peer.double_check.map(|(due, _)| due)])
             .flatten()
             .min()
+    }
+
+    /// Forgets `ski` once nothing refers to it any more: it is neither registered,
+    /// announced, the auto accept candidate, connecting nor connected. Every TLS
+    /// certificate and mDNS announcement creates an entry, so without this anyone on
+    /// the network could grow the map without limit. A block on a forgotten node is
+    /// lost; it only mattered for auto accept while the node is announced.
+    fn forget_if_unused(&mut self, ski: Ski) {
+        let used = self.auto_candidate == Some(ski) || self.connections_of(ski).next().is_some();
+        if !used
+            && self.known.get(&ski).is_some_and(|peer| {
+                !peer.registered && peer.discovered.is_none() && !peer.connecting
+            })
+        {
+            self.known.remove(&ski);
+        }
     }
 
     fn connections_of(&self, ski: Ski) -> impl Iterator<Item = ConnectionId> + '_ {
@@ -618,4 +650,64 @@ fn random_in(rng: &mut fastrand::Rng, range: &Range<Duration>) -> Duration {
         return range.start;
     }
     Duration::from_millis(rng.u64(start..end))
+}
+
+#[cfg(test)]
+mod tests {
+    use core::net::Ipv4Addr;
+
+    use super::*;
+
+    const fn ski(byte: u8) -> Ski {
+        Ski::from_bytes([byte; 20])
+    }
+
+    fn endpoint() -> Endpoint {
+        Endpoint {
+            host: "node.local.".to_owned(),
+            port: 4711,
+            addresses: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            path: "/ship/".to_owned(),
+        }
+    }
+
+    fn known(peers: &Peers) -> Vec<Ski> {
+        peers.known.keys().copied().collect()
+    }
+
+    #[test]
+    fn nodes_nothing_refers_to_are_forgotten() {
+        let now = Instant::now();
+        let mut peers = Peers::new(ski(0), PeersConfig::default(), 1);
+        // An unknown node connects and disconnects.
+        let admission = peers.connection_opened(ski(1), Role::Server, now).unwrap();
+        assert_eq!(known(&peers), vec![ski(1)]);
+        peers.connection_closed(admission.id, CloseReason::TransportClosed, now);
+        // An announcement expires.
+        peers.discovered(ski(2), endpoint(), false, now);
+        assert_eq!(known(&peers), vec![ski(2)]);
+        peers.lost(ski(2), now);
+        // A node is registered and removed again while offline.
+        peers.register(ski(3), now);
+        peers.unregister(ski(3));
+        // A registered node is kept while offline.
+        peers.register(ski(4), now);
+        assert_eq!(known(&peers), vec![ski(4)]);
+    }
+
+    #[test]
+    fn refused_connections_leave_no_trace() {
+        let now = Instant::now();
+        let config = PeersConfig {
+            max_connections: NonZeroUsize::new(1),
+            ..PeersConfig::default()
+        };
+        let mut peers = Peers::new(ski(0), config, 1);
+        peers.connection_opened(ski(1), Role::Server, now).unwrap();
+        assert_eq!(
+            peers.connection_opened(ski(2), Role::Server, now),
+            Err(ConnectionLimit)
+        );
+        assert_eq!(known(&peers), vec![ski(1)]);
+    }
 }

@@ -59,11 +59,9 @@
 //!     while let Ok(incoming) = listener.accept().await {
 //!         tokio::spawn(async move {
 //!             let Ok(pending) = incoming.handshake().await else { return };
-//!             let trusted = false; // look up pending.peer_ski() in the trusted SKIs
-//!             let mut connection = pending.start(Config {
-//!                 trusted,
-//!                 ..Config::new("EXAMPLE-NODE-1")
-//!             });
+//!             let mut config = Config::new("EXAMPLE-NODE-1");
+//!             config.trusted = false; // look up pending.peer_ski() in the trusted SKIs
+//!             let mut connection = pending.start(config);
 //!             while let Some(event) = connection.next_event().await {
 //!                 println!("{event:?}");
 //!             }

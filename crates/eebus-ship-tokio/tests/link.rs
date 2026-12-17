@@ -50,10 +50,9 @@ async fn connect(client: &Node, server: &Node) -> (PendingConnection, PendingCon
 }
 
 fn config(trusted: bool) -> Config {
-    Config {
-        trusted,
-        ..Config::new("TEST-NODE")
-    }
+    let mut config = Config::new("TEST-NODE");
+    config.trusted = trusted;
+    config
 }
 
 async fn next(connection: &mut ShipConnection) -> Event {

@@ -79,10 +79,9 @@ struct Pair {
 }
 
 fn config(trusted: bool) -> Config {
-    Config {
-        trusted,
-        ..Config::new("Test-Node-1")
-    }
+    let mut config = Config::new("Test-Node-1");
+    config.trusted = trusted;
+    config
 }
 
 impl Pair {
@@ -162,10 +161,9 @@ fn pin(text: &str) -> NodePin {
 }
 
 fn with_pin(own_pin: OwnPin) -> Config {
-    Config {
-        own_pin,
-        ..config(true)
-    }
+    let mut config = config(true);
+    config.own_pin = own_pin;
+    config
 }
 
 fn state(pin_state: PinState, input_permission: Option<PinInputPermission>) -> ConnectionPinState {
@@ -403,10 +401,8 @@ fn pending_peer_requests_prolongation_until_trusted() {
 
 #[test]
 fn hello_times_out_when_prolongations_are_exhausted() {
-    let client = Config {
-        max_prolongations: Some(2),
-        ..config(true)
-    };
+    let mut client = config(true);
+    client.max_prolongations = Some(2);
     let mut pair = Pair::new(client, config(false));
     pair.advance(Duration::from_secs(600));
 
@@ -427,6 +423,75 @@ fn hello_times_out_when_prolongations_are_exhausted() {
         .filter(|h| h.prolongation_request == Some(true))
         .count();
     assert_eq!(requests, 3, "the third request is refused");
+}
+
+#[test]
+fn prolongations_are_limited_by_default() {
+    // The server never trusts the client, and does not give up on its own.
+    let mut server = config(false);
+    server.trust_timeout = None;
+    let mut pair = Pair::new(config(true), server);
+    pair.advance(Duration::from_secs(60 * 60));
+
+    assert_eq!(pair.client_log.closed(), Some(CloseReason::HelloTimeout));
+    let requests = pair
+        .server_log
+        .hellos()
+        .iter()
+        .filter(|h| h.prolongation_request == Some(true))
+        .count();
+    assert_eq!(requests, 11, "the eleventh request is refused");
+}
+
+#[test]
+fn an_untrusted_peer_waits_for_trust_at_most_the_trust_timeout() {
+    // The client would wait forever; the server never trusts it.
+    let mut client = config(true);
+    client.max_prolongations = None;
+    let mut pair = Pair::new(client, config(false));
+    pair.advance(Duration::from_secs(10 * 60 - 1));
+    assert_eq!(pair.server.phase(), Phase::Hello);
+
+    pair.advance(Duration::from_secs(1));
+    assert_eq!(pair.server_log.closed(), Some(CloseReason::HelloTimeout));
+    assert_eq!(
+        pair.client_log.closed(),
+        Some(CloseReason::HelloAbortedByPeer)
+    );
+}
+
+#[test]
+fn durations_too_long_for_the_clock_do_not_end() {
+    // A stored penalty and a PIN input time beyond what `Instant` can count.
+    let check = PinCheck {
+        pin: pin("12ABC34D"),
+        attempts: PinAttempts {
+            failed: 6,
+            penalty: Duration::MAX,
+        },
+    };
+    let mut client = config(true);
+    client.pin_input_timeout = Some(Duration::MAX);
+    let mut pair = Pair::new(client, with_pin(OwnPin::Required(check)));
+    pair.advance(Duration::from_secs(365 * 86_400));
+    assert_eq!(pair.client.phase(), Phase::PinVerification);
+    assert_eq!(
+        pair.server_log.pin_states(),
+        vec![state(PinState::Required, BUSY)],
+        "the penalty is still running"
+    );
+
+    // A closing time beyond what `Instant` can count.
+    let mut client = config(true);
+    client.close_timeout = Duration::MAX;
+    let mut pair = Pair::new(client, config(true));
+    pair.client
+        .close(ConnectionCloseReason::Unspecific, pair.now);
+    assert!(
+        pair.client
+            .poll_timeout()
+            .is_some_and(|deadline| deadline > pair.now + Duration::from_secs(365 * 86_400))
+    );
 }
 
 #[test]
@@ -761,11 +826,9 @@ fn own_optional_pin_restricts_data_exchange_until_verified() {
 
 #[test]
 fn invalid_pins_impose_growing_penalties() {
-    let server = Config {
-        // Below the minimum of SHIP TS 13.4.4.3.4: raised to 10 s.
-        pin_penalty: Duration::from_secs(1),
-        ..with_pin(OwnPin::Required(PinCheck::new(pin("12ABC34D"))))
-    };
+    let mut server = with_pin(OwnPin::Required(PinCheck::new(pin("12ABC34D"))));
+    // Below the minimum of SHIP TS 13.4.4.3.4: raised to 10 s.
+    server.pin_penalty = Duration::from_secs(1);
     let mut pair = Pair::new(config(true), server);
     let wrong = pin("00000000");
     for _ in 0..3 {
@@ -878,10 +941,8 @@ fn pin_input_is_evaluated_after_the_peer_pin_state_and_ignores_case() {
 
 #[test]
 fn pin_input_timeout_closes_the_connection() {
-    let client = Config {
-        pin_input_timeout: Some(Duration::from_secs(120)),
-        ..config(true)
-    };
+    let mut client = config(true);
+    client.pin_input_timeout = Some(Duration::from_secs(120));
     let check = PinCheck::new(pin("12ABC34D"));
     let mut pair = Pair::new(client, with_pin(OwnPin::Required(check)));
     pair.advance(Duration::from_secs(119));

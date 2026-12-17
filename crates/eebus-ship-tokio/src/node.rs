@@ -691,10 +691,8 @@ impl NodeTask {
             Ok(admission) => admission,
             Err(limit) => return debug!(%ski, %limit, "refusing a connection"),
         };
-        let config = Config {
-            trusted: admission.trust.is_trusted(),
-            ..(self.connection_config)(ski)
-        };
+        let mut config = (self.connection_config)(ski);
+        config.trusted = admission.trust.is_trusted();
         let (app_events, app_rx) = mpsc::channel(EVENT_CAPACITY);
         let (connection, events) = pending.start(config).redirect(app_rx);
         self.connections.insert(
