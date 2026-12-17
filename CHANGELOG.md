@@ -4,6 +4,16 @@ All notable changes to eebus-rs are documented here, grouped by the type of thei
 conventional commits. The crates follow [Semantic Versioning](https://semver.org/);
 before 1.0, minor versions may break the API.
 
+## [0.2.0] - 2026-12-17
+
+### Bug fixes
+
+- **spine:** Limit the subscriptions and bindings remote devices hold (**breaking**) ([54a9405](https://github.com/fran1215/eebus-rs/commit/54a940560ac22c09c4e0cd1aa3fa2fa9fcb23cce))
+- **ship:** Limit the time and memory untrusted peers can take (**breaking**) ([770cefc](https://github.com/fran1215/eebus-rs/commit/770cefc042db940d735cad82c06b9314f1e37877))
+- **transport:** Keep slow and untrusted peers from holding up a node (**breaking**) ([ca21b1f](https://github.com/fran1215/eebus-rs/commit/ca21b1f0a267f0585ca7d1aef5cd99d57d183f15))
+- **lpc:** Take limits only from Energy Guards and end stale approvals (**breaking**) ([e725f4a](https://github.com/fran1215/eebus-rs/commit/e725f4a85d194c7fe89ed43132a0d7de22bf3128))
+
+
 ## [0.1.3] - 2026-12-17
 
 ### Bug fixes
