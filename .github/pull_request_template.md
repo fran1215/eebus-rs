@@ -1,4 +1,4 @@
-<!-- Pull requests target `dev`; see CONTRIBUTING.md. -->
+<!-- Pull requests target `main`; see CONTRIBUTING.md. -->
 
 ## What and why
 

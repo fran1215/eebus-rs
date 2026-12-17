@@ -1,10 +1,10 @@
-# Checks every push to main and dev and every pull request: formatting, lints, tests,
+# Checks every push to main and every pull request: formatting, lints, tests,
 # docs, the minimum supported Rust version, dependency policy and publishability.
 name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
