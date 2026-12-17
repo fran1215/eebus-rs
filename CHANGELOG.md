@@ -4,6 +4,13 @@ All notable changes to eebus-rs are documented here, grouped by the type of thei
 conventional commits. The crates follow [Semantic Versioning](https://semver.org/);
 before 1.0, minor versions may break the API.
 
+## [0.1.2] - 2026-12-17
+
+### Dependencies
+
+- Update Cargo.toml dependencies
+
+
 ## [0.1.1] - 2026-12-16
 
 ### Documentation
