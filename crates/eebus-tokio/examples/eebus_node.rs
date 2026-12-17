@@ -17,7 +17,7 @@ use std::path::Path;
 use eebus_ship::Ski;
 use eebus_ship_tokio::{Identity, NodeConfig, NodeEvent};
 use eebus_spine::model::{DeviceTypeType, EntityTypeType, FeatureTypeType, RoleType};
-use eebus_spine::{Event, LocalDevice, LocalEntity, LocalFeature, RemoteDevice, SpineConfig};
+use eebus_spine::{Event, LocalDevice, LocalEntity, LocalFeature, RemoteDevice};
 use eebus_tokio::{EebusConfig, EebusEvent, EebusNode};
 
 const USAGE: &str = "usage: eebus_node <port> <state-dir> [<trusted SKI>...]";
@@ -55,12 +55,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     device.add_entity(vec![1], cem)?;
 
-    let mut node = EebusNode::start(EebusConfig {
-        ship,
-        device,
-        spine: SpineConfig::default(),
-    })
-    .await?;
+    let mut node = EebusNode::start(EebusConfig::new(ship, device)).await?;
     println!(
         "SKI {} on {}",
         node.ski().to_user_string(),

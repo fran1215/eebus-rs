@@ -15,7 +15,7 @@ use core::error::Error;
 use eebus_ship::Ski;
 use eebus_ship_tokio::{Identity, NodeConfig};
 use eebus_spine::model::{DeviceTypeType, EntityTypeType};
-use eebus_spine::{LocalDevice, LocalEntity, SpineConfig};
+use eebus_spine::{LocalDevice, LocalEntity};
 use eebus_tokio::{EebusConfig, EebusEvent, EebusNode};
 use eebus_usecases::UseCaseEvent;
 use eebus_usecases::lpc::{CsEvent, CsLpc, CsLpcConfig};
@@ -40,11 +40,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     device.add_entity(vec![1], LocalEntity::new(EntityTypeType::HeatPumpAppliance))?;
     let lpc = CsLpc::new(&mut device, &[1], CsLpcConfig::new(4_200.0))?;
 
-    let config = EebusConfig {
-        ship,
-        device,
-        spine: SpineConfig::default(),
-    };
+    let config = EebusConfig::new(ship, device);
     let mut node = EebusNode::with_use_cases(config, lpc).await?;
     println!("SKI {}", node.ski().to_user_string());
     node.register(control_box);

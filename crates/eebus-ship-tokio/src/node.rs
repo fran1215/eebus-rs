@@ -3,7 +3,10 @@
 
 use alloc::sync::Arc;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::num::NonZeroUsize;
+use core::time::Duration;
 use std::collections::HashMap;
+use std::io;
 
 use eebus_ship::Ski;
 use eebus_ship::connection::{CloseReason, Config, Event};
@@ -16,17 +19,21 @@ use eebus_ship::pairing::{
 use eebus_ship::peers::{Action, ConnectionId, Endpoint, PeerTrust, Peers, PeersConfig};
 use openssl::error::ErrorStack;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep_until};
 use tracing::debug;
 
+use crate::driver::WeakShipSender;
 use crate::{
     Announcement, Browser, DiscoveredNode, Discovery, DiscoveryError, DiscoveryEvent, Identity,
-    PairingBrowser, PairingEvent, PendingConnection, Rename, Renames, ServiceName, ShipConnection,
-    ShipConnector, ShipListener, ShipSender, TransportError,
+    Incoming, PairingBrowser, PairingEvent, PendingConnection, Rename, Renames, ServiceName,
+    ShipConnection, ShipConnector, ShipListener, ShipSender, TransportError,
 };
 
 /// Capacity of the event queue of every connection handed to the application.
 const EVENT_CAPACITY: usize = 64;
+/// Pause after accepting failed for lack of resources, such as file descriptors, so
+/// the node does not spin until some are free again.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_secs(1);
 
 /// How a node presents itself via mDNS (SHIP TS 7).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,8 +53,10 @@ pub struct MdnsConfig {
 /// [`Config::trusted`] itself.
 pub type ConnectionConfig = dyn Fn(Ski) -> Config + Send + Sync;
 
-/// Settings of a [`ShipNode`].
+/// Settings of a [`ShipNode`]. Start from [`NodeConfig::new`] and change the fields
+/// you need; more may be added.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct NodeConfig {
     /// The node's certificate and key.
     pub identity: Identity,
@@ -62,6 +71,10 @@ pub struct NodeConfig {
     pub mdns: Option<MdnsConfig>,
     /// Connection policy: limits, retry delays, auto accept.
     pub peers: PeersConfig,
+    /// Maximum number of incoming connections in the TLS and WebSocket handshakes at
+    /// once; further ones wait in the listen backlog. Each handshake takes at most
+    /// 10 s. Default 8.
+    pub max_handshakes: NonZeroUsize,
     /// SHIP settings per peer, e.g. this node's PIN for it. Default:
     /// [`Config::new`] with the SHIP ID.
     pub connection_config: Arc<ConnectionConfig>,
@@ -109,6 +122,7 @@ impl core::fmt::Debug for NodeConfig {
             .field("path", &self.path)
             .field("mdns", &self.mdns)
             .field("peers", &self.peers)
+            .field("max_handshakes", &self.max_handshakes)
             .field("pairing", &self.pairing)
             .finish_non_exhaustive()
     }
@@ -135,6 +149,7 @@ impl NodeConfig {
                 model: None,
             }),
             peers: PeersConfig::default(),
+            max_handshakes: NonZeroUsize::new(8).unwrap_or(NonZeroUsize::MIN),
             connection_config: Arc::new(move |_| Config::new(config_id.clone())),
             pairing: PairingConfig::default(),
         }
@@ -280,6 +295,9 @@ impl ShipNode {
         let task = NodeTask {
             peers,
             listener,
+            handshakes: 0,
+            max_handshakes: config.max_handshakes.get(),
+            accept_after: None,
             connector,
             discovery,
             browser,
@@ -456,6 +474,11 @@ struct NodeTask {
     /// Latest announcement per service, to report only changes.
     discovered: HashMap<ServiceName, DiscoveredNode>,
     connections: HashMap<ConnectionId, Link>,
+    /// Incoming connections in the TLS and WebSocket handshakes.
+    handshakes: usize,
+    max_handshakes: usize,
+    /// Accepting failed for lack of resources: try again then.
+    accept_after: Option<Instant>,
     commands: mpsc::UnboundedReceiver<Command>,
     reports: mpsc::UnboundedSender<Report>,
     report_rx: mpsc::UnboundedReceiver<Report>,
@@ -466,7 +489,9 @@ struct NodeTask {
 
 /// A connection of the node.
 struct Link {
-    sender: ShipSender,
+    /// Weak, so the node does not keep the connection open: dropping the
+    /// [`ShipConnection`] handed to the application closes it.
+    sender: WeakShipSender,
     trust: PeerTrust,
     ski: Ski,
     fingerprint: Fingerprint,
@@ -510,17 +535,8 @@ impl NodeTask {
             .min()
             .map(Instant::from_std);
             tokio::select! {
-                incoming = self.listener.accept() => match incoming {
-                    Ok(incoming) if self.peers.can_accept() => {
-                        let reports = self.reports.clone();
-                        tokio::spawn(async move {
-                            report(&reports, Report::Incoming(incoming.handshake().await));
-                        });
-                    }
-                    // SHIP TS 8.1: no room; the connection is closed right away.
-                    Ok(_) => debug!("connection limit reached, refusing a connection"),
-                    Err(error) => debug!(%error, "accepting a connection failed"),
-                },
+                incoming = accept(&self.listener, self.accept_after),
+                    if self.handshakes < self.max_handshakes => self.incoming(incoming),
                 Some(event) = next_discovery(self.browser.as_mut()) => self.discovered(event),
                 Some(event) = next_pairing(self.pairing.browser.as_mut()) => self.pairing_event(event),
                 Some(rename) = next_rename(self.renames.as_mut()) => {
@@ -532,6 +548,34 @@ impl NodeTask {
                 },
                 Some(report) = self.report_rx.recv() => self.report(report),
                 () = crate::driver::sleep_until_some(timeout) => self.timeout(now()),
+            }
+        }
+    }
+
+    fn incoming(&mut self, incoming: io::Result<Incoming>) {
+        match incoming {
+            Ok(incoming) if self.peers.can_accept() => {
+                self.accept_after = None;
+                self.handshakes += 1;
+                let reports = self.reports.clone();
+                tokio::spawn(async move {
+                    report(&reports, Report::Incoming(incoming.handshake().await));
+                });
+            }
+            // SHIP TS 8.1: no room; the connection is closed right away.
+            Ok(_) => debug!("connection limit reached, refusing a connection"),
+            // The peer gave up before the connection was accepted.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                debug!(%error, "accepting a connection failed");
+            }
+            Err(error) => {
+                debug!(%error, "accepting connections failed, pausing");
+                self.accept_after = Some(Instant::now() + ACCEPT_ERROR_PAUSE);
             }
         }
     }
@@ -625,8 +669,13 @@ impl NodeTask {
 
     fn report(&mut self, report: Report) {
         match report {
-            Report::Incoming(Ok(pending)) => self.opened(pending),
-            Report::Incoming(Err(error)) => debug!(%error, "incoming handshake failed"),
+            Report::Incoming(result) => {
+                self.handshakes = self.handshakes.saturating_sub(1);
+                match result {
+                    Ok(pending) => self.opened(pending),
+                    Err(error) => debug!(%error, "incoming handshake failed"),
+                }
+            }
             Report::Outgoing(ski, Ok(pending)) if pending.peer_ski() == ski => self.opened(pending),
             Report::Outgoing(ski, result) => {
                 match result {
@@ -698,7 +747,7 @@ impl NodeTask {
         self.connections.insert(
             admission.id,
             Link {
-                sender: connection.sender().clone(),
+                sender: connection.sender().downgrade(),
                 trust: admission.trust,
                 ski,
                 fingerprint,
@@ -748,8 +797,12 @@ impl NodeTask {
         F: FnOnce(ShipSender) -> Fut,
         Fut: Future<Output = Result<(), crate::RequestError>> + Send + 'static,
     {
-        if let Some(link) = self.connections.get(&id) {
-            let future = command(link.sender.clone());
+        if let Some(sender) = self
+            .connections
+            .get(&id)
+            .and_then(|link| link.sender.upgrade())
+        {
+            let future = command(sender);
             tokio::spawn(async move {
                 // A connection that is already closed needs nothing.
                 let _ = future.await;
@@ -758,9 +811,13 @@ impl NodeTask {
     }
 
     fn shutdown(self) {
-        for link in self.connections.into_values() {
+        for sender in self
+            .connections
+            .into_values()
+            .filter_map(|link| link.sender.upgrade())
+        {
             tokio::spawn(async move {
-                let _ = link.sender.close(ConnectionCloseReason::Unspecific).await;
+                let _ = sender.close(ConnectionCloseReason::Unspecific).await;
             });
         }
         if let Some(discovery) = self.discovery {
@@ -983,6 +1040,14 @@ async fn monitor(
     }
 }
 
+/// Accepts the next connection, not before `after`.
+async fn accept(listener: &ShipListener, after: Option<Instant>) -> io::Result<Incoming> {
+    if let Some(after) = after {
+        sleep_until(after).await;
+    }
+    listener.accept().await
+}
+
 /// Reports to the node task, unless it has stopped.
 fn report(reports: &mpsc::UnboundedSender<Report>, report: Report) {
     if reports.send(report).is_err() {
@@ -997,8 +1062,8 @@ async fn connect(
 ) -> Result<PendingConnection, TransportError> {
     let mut addresses = endpoint.addresses.clone();
     addresses.sort_by_key(IpAddr::is_ipv6);
-    let mut last_error = TransportError::Io(std::io::Error::new(
-        std::io::ErrorKind::AddrNotAvailable,
+    let mut last_error = TransportError::Io(io::Error::new(
+        io::ErrorKind::AddrNotAvailable,
         "the node announced no address",
     ));
     for ip in addresses {

@@ -13,7 +13,7 @@ use core::time::Duration;
 
 use eebus_ship::connection::Event;
 use eebus_ship::pairing::{Curve, PairingSecret, PairingTarget, QrCode, Rejection};
-use eebus_ship::peers::{Endpoint, PeerTrust, PeersConfig};
+use eebus_ship::peers::{Endpoint, PeerTrust};
 use eebus_ship_tokio::{
     Identity, MdnsConfig, NodeConfig, NodeEvent, PairingConfig, ShipConnection, ShipNode,
 };
@@ -29,21 +29,17 @@ fn config(name: &str, mdns: bool) -> NodeConfig {
     let identity = Identity::generate("test node").unwrap();
     let ship_id = format!("{name}-{}", &identity.ski().to_string()[..8]);
     let millis = Duration::from_millis;
-    NodeConfig {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        mdns: mdns.then(|| MdnsConfig {
-            instance: ship_id.clone(),
-            brand: None,
-            device_type: None,
-            model: None,
-        }),
-        peers: {
-            let mut peers = PeersConfig::default();
-            peers.retry_delays = vec![millis(0)..millis(50), millis(50)..millis(100)];
-            peers
-        },
-        ..NodeConfig::new(identity, ship_id, "test")
-    }
+    let mdns = mdns.then(|| MdnsConfig {
+        instance: ship_id.clone(),
+        brand: None,
+        device_type: None,
+        model: None,
+    });
+    let mut config = NodeConfig::new(identity, ship_id, "test");
+    config.listen = "127.0.0.1:0".parse().unwrap();
+    config.mdns = mdns;
+    config.peers.retry_delays = vec![millis(0)..millis(50), millis(50)..millis(100)];
+    config
 }
 
 /// devA: the node asked to trust, with a secret.

@@ -7,7 +7,20 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
-use tokio_tungstenite::{WebSocketStream, accept_hdr_async, client_async};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config, client_async_with_config};
+
+/// The largest message, and so the largest frame, taken from a peer. tungstenite's
+/// defaults, 64 MiB per message and 16 MiB per frame, would be open to any device on
+/// the network before it is trusted. SPINE messages are usually a few kilobytes; even
+/// the detailed discovery of a large device stays far below this.
+pub(crate) const MAX_MESSAGE_SIZE: usize = 1024 * 1024;
+
+fn config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_SIZE))
+        .max_frame_size(Some(MAX_MESSAGE_SIZE))
+}
 
 /// Server side: accepts the upgrade only if the client offers the subprotocol `ship`,
 /// and selects it.
@@ -15,7 +28,7 @@ pub(crate) async fn accept<S>(stream: S) -> Result<WebSocketStream<S>, Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    accept_hdr_async(stream, |request: &Request, mut response: Response| {
+    let callback = |request: &Request, mut response: Response| {
         if offers_ship(request) {
             response.headers_mut().insert(
                 SEC_WEBSOCKET_PROTOCOL,
@@ -29,8 +42,8 @@ where
             *error.status_mut() = StatusCode::BAD_REQUEST;
             Err(error)
         }
-    })
-    .await
+    };
+    accept_hdr_async_with_config(stream, callback, Some(config())).await
 }
 
 fn offers_ship(request: &Request) -> bool {
@@ -54,13 +67,17 @@ where
         SEC_WEBSOCKET_PROTOCOL,
         HeaderValue::from_static(WEBSOCKET_SUBPROTOCOL),
     );
-    let (websocket, _response) = client_async(request, stream).await?;
+    let (websocket, _response) = client_async_with_config(request, stream, Some(config())).await?;
     Ok(websocket)
 }
 
 #[cfg(test)]
 mod tests {
+    use futures_util::{SinkExt as _, StreamExt as _};
     use tokio::io::duplex;
+    use tokio_tungstenite::client_async;
+    use tokio_tungstenite::tungstenite::error::CapacityError;
+    use tokio_tungstenite::tungstenite::{Bytes, Message};
 
     use super::*;
 
@@ -84,5 +101,22 @@ mod tests {
         );
         assert!(client.is_err());
         assert!(server.is_err());
+    }
+
+    #[tokio::test]
+    async fn messages_over_the_size_limit_are_refused() {
+        // Room for the whole message, so the sender does not wait for the reader.
+        let (client, server) = duplex(2 * MAX_MESSAGE_SIZE);
+        let (client, server) = tokio::join!(
+            connect(client, "wss://node.local:4711/ship/"),
+            accept(server)
+        );
+        let (mut client, mut server) = (client.unwrap(), server.unwrap());
+        let big = Bytes::from(vec![0; MAX_MESSAGE_SIZE + 1]);
+        client.send(Message::Binary(big)).await.unwrap();
+        assert!(matches!(
+            server.next().await,
+            Some(Err(Error::Capacity(CapacityError::MessageTooLong { .. })))
+        ));
     }
 }

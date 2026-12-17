@@ -15,7 +15,7 @@
 //!
 //! ```no_run
 //! use eebus_spine::model::{DeviceTypeType, EntityTypeType};
-//! use eebus_spine::{LocalDevice, LocalEntity, SpineConfig};
+//! use eebus_spine::{LocalDevice, LocalEntity};
 //! use eebus_ship_tokio::{Identity, NodeConfig};
 //! use eebus_tokio::{EebusConfig, EebusEvent, EebusNode};
 //!
@@ -23,12 +23,8 @@
 //! let identity = Identity::generate("example")?;
 //! let mut device = LocalDevice::new("d:_n:EXAMPLE_1", Some(DeviceTypeType::EnergyManagementSystem));
 //! device.add_entity(vec![1], LocalEntity::new(EntityTypeType::Cem))?;
-//! let mut node = EebusNode::start(EebusConfig {
-//!     ship: NodeConfig::new(identity, "EXAMPLE-1", "Example"),
-//!     device,
-//!     spine: SpineConfig::default(),
-//! })
-//! .await?;
+//! let ship = NodeConfig::new(identity, "EXAMPLE-1", "Example");
+//! let mut node = EebusNode::start(EebusConfig::new(ship, device)).await?;
 //! node.register(trusted);
 //! while let Some(event) = node.next_event().await {
 //!     if let EebusEvent::Spine(eebus_spine::Event::Discovered(remote)) = event {
@@ -54,12 +50,23 @@ use eebus_ship_tokio::{NodeConfig, NodeError, NodeEvent, ShipNode, ShipSender};
 use eebus_spine::model::Datagram;
 use eebus_spine::{LocalDevice, Output, RemoteId, Spine, SpineConfig};
 use eebus_usecases::UseCase;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
 use tracing::debug;
 
-/// Settings of an [`EebusNode`].
+/// Datagrams queued for a connection. A peer that takes them more slowly than SPINE
+/// produces them is disconnected once this many wait, instead of holding up the
+/// node or filling its memory.
+const OUTBOUND_CAPACITY: usize = 1024;
+/// Connection events waiting for the node task. When it falls behind, the
+/// connections stop reading from their peers until it catches up.
+const CONNECTION_EVENT_CAPACITY: usize = 256;
+
+/// Settings of an [`EebusNode`]. Start from [`EebusConfig::new`] and change the
+/// fields you need; more may be added.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EebusConfig {
     /// The SHIP node: identity, listening address, mDNS, connection policy.
     pub ship: NodeConfig,
@@ -67,6 +74,19 @@ pub struct EebusConfig {
     pub device: LocalDevice,
     /// SPINE settings.
     pub spine: SpineConfig,
+}
+
+impl EebusConfig {
+    /// Settings for the SHIP node `ship` and the SPINE device `device`, with the
+    /// default SPINE settings.
+    #[must_use]
+    pub fn new(ship: NodeConfig, device: LocalDevice) -> Self {
+        Self {
+            ship,
+            device,
+            spine: SpineConfig::default(),
+        }
+    }
 }
 
 /// Something that happened at an [`EebusNode`]; `E` is the event type of its use
@@ -129,6 +149,10 @@ enum Command<U> {
 
 /// An EEBUS node with the use cases `U`; see the [crate documentation](crate).
 /// Dropping it stops the node.
+///
+/// Read its events promptly with [`EebusNode::next_event`]: their queue has no limit,
+/// so that an application that calls [`EebusNode::spine`] while handling an event
+/// cannot block the node.
 pub struct EebusNode<U: UseCase = ()> {
     commands: mpsc::UnboundedSender<Command<U>>,
     events: mpsc::UnboundedReceiver<EebusEvent<U::Event>>,
@@ -174,7 +198,7 @@ where
         let local_addr = node.local_addr();
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (events, event_rx) = mpsc::unbounded_channel();
-        let (connection_events, connection_rx) = mpsc::unbounded_channel();
+        let (connection_events, connection_rx) = mpsc::channel(CONNECTION_EVENT_CAPACITY);
         let task = Task {
             node,
             spine: Spine::new(config.device, config.spine),
@@ -275,7 +299,11 @@ impl<U: UseCase> EebusNode<U> {
 struct Connection {
     ski: Ski,
     sender: ShipSender,
+    /// The SPINE datagrams waiting to be sent, in order.
+    outbound: mpsc::Sender<serde_json::Value>,
     remote: Option<RemoteId>,
+    /// Closing because the peer took datagrams too slowly.
+    overflowed: bool,
 }
 
 struct Task<U: UseCase> {
@@ -288,8 +316,8 @@ struct Task<U: UseCase> {
     remotes: HashMap<RemoteId, u64>,
     next_connection: u64,
     commands: mpsc::UnboundedReceiver<Command<U>>,
-    connection_events: mpsc::UnboundedSender<(u64, ShipEvent)>,
-    connection_rx: mpsc::UnboundedReceiver<(u64, ShipEvent)>,
+    connection_events: mpsc::Sender<(u64, ShipEvent)>,
+    connection_rx: mpsc::Receiver<(u64, ShipEvent)>,
     events: mpsc::UnboundedSender<EebusEvent<U::Event>>,
 }
 
@@ -297,7 +325,7 @@ impl<U: UseCase> Task<U> {
     async fn run(mut self) {
         self.use_cases.start(&mut self.spine, now());
         loop {
-            self.flush().await;
+            self.flush();
             let timeout = [self.spine.poll_timeout(), self.use_cases.poll_timeout()]
                 .into_iter()
                 .flatten()
@@ -345,18 +373,31 @@ impl<U: UseCase> Task<U> {
         self.next_connection += 1;
         let ski = connection.peer_ski();
         let sender = connection.sender().clone();
+        let (outbound, mut datagrams) = mpsc::channel(OUTBOUND_CAPACITY);
         self.connections.insert(
             id,
             Connection {
                 ski,
                 sender: sender.clone(),
+                outbound,
                 remote: None,
+                overflowed: false,
             },
         );
         let events = self.connection_events.clone();
         tokio::spawn(async move {
             while let Some(event) = connection.next_event().await {
-                if events.send((id, event)).is_err() {
+                if events.send((id, event)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        // Sends the datagrams of the connection, so a slow peer holds up only itself.
+        let writer = sender.clone();
+        tokio::spawn(async move {
+            while let Some(payload) = datagrams.recv().await {
+                if let Err(error) = writer.send_data(PROTOCOL_ID_SPINE, payload).await {
+                    debug!(%error, "sending a SPINE datagram failed");
                     break;
                 }
             }
@@ -407,16 +448,17 @@ impl<U: UseCase> Task<U> {
         }
     }
 
-    /// Sends the datagrams of the SPINE engine, in order, lets the use cases handle
+    /// Queues the datagrams of the SPINE engine, in order, lets the use cases handle
     /// its events and passes them on.
-    async fn flush(&mut self) {
+    fn flush(&mut self) {
         while let Some(output) = self.spine.poll_output() {
             match output {
                 Output::Send { remote, datagram } => {
                     let Some(connection) = self
                         .remotes
                         .get(&remote)
-                        .and_then(|id| self.connections.get(id))
+                        .and_then(|id| self.connections.get_mut(id))
+                        .filter(|connection| !connection.overflowed)
                     else {
                         continue;
                     };
@@ -429,12 +471,14 @@ impl<U: UseCase> Task<U> {
                             continue;
                         }
                     };
-                    if let Err(error) = connection
-                        .sender
-                        .send_data(PROTOCOL_ID_SPINE, payload)
-                        .await
-                    {
-                        debug!(ski = %connection.ski, %error, "sending a SPINE datagram failed");
+                    match connection.outbound.try_send(payload) {
+                        // A closed queue means the connection is closing anyway.
+                        Ok(()) | Err(TrySendError::Closed(_)) => {}
+                        Err(TrySendError::Full(_)) => {
+                            debug!(ski = %connection.ski, "the peer takes datagrams too slowly");
+                            connection.overflowed = true;
+                            close(connection.sender.clone());
+                        }
                     }
                 }
                 Output::Event(event) => {
@@ -463,12 +507,17 @@ impl<U: UseCase> Task<U> {
             .get(&remote)
             .and_then(|id| self.connections.get(id))
         {
-            let sender = connection.sender.clone();
-            tokio::spawn(async move {
-                drop(sender.close(ConnectionCloseReason::Unspecific).await);
-            });
+            close(connection.sender.clone());
         }
     }
+}
+
+/// Closes a connection without waiting for it.
+fn close(sender: ShipSender) {
+    tokio::spawn(async move {
+        // A connection that is already closed needs nothing.
+        drop(sender.close(ConnectionCloseReason::Unspecific).await);
+    });
 }
 
 fn now() -> std::time::Instant {

@@ -23,7 +23,7 @@ use std::path::Path;
 use eebus_ship::Ski;
 use eebus_ship_tokio::{Identity, NodeConfig, NodeEvent};
 use eebus_spine::model::{DeviceTypeType, EntityTypeType};
-use eebus_spine::{LocalDevice, LocalEntity, SpineConfig};
+use eebus_spine::{LocalDevice, LocalEntity};
 use eebus_tokio::{EebusConfig, EebusEvent, EebusNode};
 use eebus_usecases::UseCaseEvent;
 use eebus_usecases::lpc::{CsEvent, CsLpc, CsLpcConfig, EgEvent, EgLpc, EgLpcConfig, LoadLimit};
@@ -226,15 +226,7 @@ async fn start<U>(
 where
     U: eebus_usecases::UseCase<Event = UseCaseEvent> + Send + 'static,
 {
-    let node = EebusNode::with_use_cases(
-        EebusConfig {
-            ship,
-            device,
-            spine: SpineConfig::default(),
-        },
-        use_cases,
-    )
-    .await?;
+    let node = EebusNode::with_use_cases(EebusConfig::new(ship, device), use_cases).await?;
     println!(
         "SKI {} on {}",
         node.ski().to_user_string(),
