@@ -8,8 +8,8 @@ use std::time::Instant;
 use eebus_spine::model::{
     DataChoiceGroup, Datagram, DatagramType, DeviceTypeType, EntityTypeType, FeatureTypeType,
     FunctionType, LoadControlLimitDataType, LoadControlLimitListDataType, MeasurementDataType,
-    MeasurementListDataType, RoleType, ScaledNumberType, UseCaseInformationDataType,
-    UseCaseSupportType,
+    MeasurementListDataType, ResultDataType, RoleType, ScaledNumberType,
+    UseCaseInformationDataType, UseCaseSupportType,
 };
 use eebus_spine::{
     BindingPolicy, ErrorNumber, Event, FeatureAddress, LocalDevice, LocalEntity, LocalFeature,
@@ -160,9 +160,10 @@ impl Pair {
     }
 
     /// Delivers datagrams in both directions until nothing is left.
+    #[expect(clippy::panic, reason = "an endless conversation fails the test")]
     fn pump(&mut self) {
         let rewrite = self.rewrite;
-        loop {
+        for _ in 0..1_000 {
             let mut progress = false;
             for (from, to) in [(0, 1), (1, 0)] {
                 let (sender, receiver) = if from == 0 {
@@ -188,9 +189,10 @@ impl Pair {
                 let _ = to;
             }
             if !progress {
-                break;
+                return;
             }
         }
+        panic!("the devices do not stop talking");
     }
 }
 
@@ -200,6 +202,28 @@ fn evse_feature(feature: u32) -> FeatureAddress {
 
 fn cem_feature(feature: u32) -> FeatureAddress {
     FeatureAddress::local([1], feature)
+}
+
+/// The datagrams `node` sends, as they arrive at the other side; its events are kept.
+fn sent(node: &mut Node) -> Vec<DatagramType> {
+    let mut sent = Vec::new();
+    while let Some(output) = node.spine.poll_output() {
+        match output {
+            Output::Send { datagram, .. } => sent.push(decode(&encode(&datagram))),
+            Output::Event(event) => node.events.push(event),
+        }
+    }
+    sent
+}
+
+/// Delivers what the CEM sent to the EVSE, and returns the EVSE's answers.
+fn exchange(pair: &mut Pair) -> Vec<DatagramType> {
+    for datagram in sent(&mut pair.cem) {
+        pair.evse
+            .spine
+            .handle_datagram(pair.evse.remote, datagram, pair.now);
+    }
+    sent(&mut pair.evse)
 }
 
 fn result_of(events: &[Event], request: u64) -> Option<ErrorNumber> {
@@ -525,6 +549,75 @@ fn subscriptions_and_bindings_beyond_the_limits_are_rejected() {
 }
 
 #[test]
+fn only_the_device_asked_answers_a_request() {
+    let mut pair = Pair::new(&SpineConfig::default());
+    let (now, remote) = (pair.now, pair.cem.remote);
+    // Another device is connected to the CEM.
+    let other = pair.cem.spine.connected(now);
+    drop(sent(&mut pair.cem));
+    let deliver = |pair: &mut Pair, from: RemoteId, datagrams: &[DatagramType]| {
+        for datagram in datagrams {
+            pair.cem.spine.handle_datagram(from, datagram.clone(), now);
+        }
+        drop(sent(&mut pair.cem));
+        pair.cem.take_events()
+    };
+
+    // A reply to a read.
+    let read = pair
+        .cem
+        .spine
+        .read(
+            remote,
+            &cem_feature(1),
+            &evse_feature(1),
+            &FunctionType::MeasurementListData,
+            now,
+        )
+        .unwrap();
+    let reply = exchange(&mut pair);
+    let replied = |events: &[Event]| {
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Reply { request, .. } if *request == read))
+    };
+    assert!(!replied(&deliver(&mut pair, other, &reply)));
+    assert!(replied(&deliver(&mut pair, remote, &reply)));
+    assert!(
+        !replied(&deliver(&mut pair, remote, &reply)),
+        "answered once"
+    );
+
+    // A result: the write needs a binding.
+    let write = pair
+        .cem
+        .spine
+        .write(remote, &cem_feature(2), &evse_feature(2), limit(1), now)
+        .unwrap();
+    let result = exchange(&mut pair);
+    assert_eq!(result_of(&deliver(&mut pair, other, &result), write), None);
+    assert_eq!(
+        result_of(&deliver(&mut pair, remote, &result), write),
+        Some(ErrorNumber::BindingIsNecessaryForThisCommand)
+    );
+    assert_eq!(result_of(&deliver(&mut pair, remote, &result), write), None);
+    assert_eq!(result_of(&deliver(&mut pair, remote, &[]), 9_999), None);
+
+    // A result without an error number is no success.
+    let write = pair
+        .cem
+        .spine
+        .write(remote, &cem_feature(2), &evse_feature(2), limit(1), now)
+        .unwrap();
+    let mut result = exchange(&mut pair);
+    result[0].payload.cmd[0].data = Some(DataChoiceGroup::ResultData(ResultDataType::default()));
+    assert_eq!(
+        result_of(&deliver(&mut pair, remote, &result), write),
+        Some(ErrorNumber::GeneralError)
+    );
+}
+
+#[test]
 fn requests_without_answer_time_out() {
     let mut pair = Pair::new(&SpineConfig::default());
     let (now, remote) = (pair.now, pair.cem.remote);
@@ -617,6 +710,39 @@ fn entity_changes_reach_the_subscribed_remote() {
     let remote = pair.cem.spine.remote(pair.cem.remote).unwrap();
     assert!(!remote.entities.contains_key(&vec![2]));
     assert!(remote.entities.contains_key(&vec![1]));
+}
+
+#[test]
+fn remote_descriptions_are_limited() {
+    /// Entities and features the CEM knows of the EVSE.
+    fn known(pair: &Pair) -> (usize, usize) {
+        let remote = pair.cem.spine.remote(pair.cem.remote).unwrap();
+        (remote.entities.len(), remote.features().count())
+    }
+    fn add_entity(pair: &mut Pair) {
+        let feature = LocalFeature::new(FeatureTypeType::Measurement, RoleType::Server);
+        pair.evse
+            .spine
+            .add_entity(
+                vec![2],
+                LocalEntity::new(EntityTypeType::Evse).with_feature(1, feature),
+            )
+            .unwrap();
+        pair.pump();
+    }
+    let mut pair = Pair::new(&SpineConfig::default());
+    let (entities, features) = known(&pair);
+    add_entity(&mut pair);
+    assert_eq!(known(&pair), (entities + 1, features + 1));
+
+    let mut config = SpineConfig::default();
+    config.max_remote_entities = NonZeroUsize::new(entities);
+    config.max_remote_features = NonZeroUsize::new(features - 1);
+    let mut pair = Pair::new(&config);
+    assert_eq!(known(&pair), (entities, features - 1));
+    // An entity added later comes with a partial notification, and does not fit.
+    add_entity(&mut pair);
+    assert_eq!(known(&pair), (entities, features - 1));
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! (SPINE TS 7.1).
 
 use alloc::collections::BTreeMap;
+use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use eebus_spine_model::{
@@ -14,6 +15,7 @@ use eebus_spine_model::{
 
 use crate::FeatureAddress;
 use crate::function::Operations;
+use crate::spine::DiscoveryLimits;
 use crate::time::parse_duration;
 
 /// A feature of a remote device.
@@ -119,9 +121,13 @@ impl RemoteDevice {
 
     /// Replaces everything with a full detailed discovery (reply or full notify),
     /// keeping the data of features that still exist.
-    pub(crate) fn replace(&mut self, data: &NodeManagementDetailedDiscoveryDataType) {
+    pub(crate) fn replace(
+        &mut self,
+        data: &NodeManagementDetailedDiscoveryDataType,
+        limits: DiscoveryLimits,
+    ) {
         let mut previous = core::mem::take(&mut self.entities);
-        self.apply(data, false);
+        self.apply(data, false, limits);
         for (entity, remote) in &mut self.entities {
             for (address, feature) in &mut remote.features {
                 if let Some(old) = previous
@@ -136,8 +142,14 @@ impl RemoteDevice {
     }
 
     /// Applies a detailed discovery; with `changes`, entities and features carry
-    /// `lastStateChange` (SPINE TS 7.1.5).
-    pub(crate) fn apply(&mut self, data: &NodeManagementDetailedDiscoveryDataType, changes: bool) {
+    /// `lastStateChange` (SPINE TS 7.1.5). New entities and features beyond `limits`
+    /// are ignored.
+    pub(crate) fn apply(
+        &mut self,
+        data: &NodeManagementDetailedDiscoveryDataType,
+        changes: bool,
+        limits: DiscoveryLimits,
+    ) {
         if let Some(description) = data
             .device_information
             .as_ref()
@@ -150,14 +162,14 @@ impl RemoteDevice {
             .iter()
             .filter_map(|i| i.description.as_ref())
         {
-            self.apply_entity(description, changes);
+            self.apply_entity(description, changes, limits);
         }
         for description in data
             .feature_information
             .iter()
             .filter_map(|i| i.description.as_ref())
         {
-            self.apply_feature(description, changes);
+            self.apply_feature(description, changes, limits);
         }
     }
 
@@ -181,6 +193,7 @@ impl RemoteDevice {
         &mut self,
         description: &NetworkManagementEntityDescriptionDataType,
         changes: bool,
+        limits: DiscoveryLimits,
     ) {
         let Some(address) = description
             .entity_address
@@ -194,6 +207,9 @@ impl RemoteDevice {
         {
             self.entities
                 .retain(|entity, _| !entity.starts_with(&address));
+            return;
+        }
+        if !self.entities.contains_key(&address) && !below(limits.entities, self.entities.len()) {
             return;
         }
         let entity = self
@@ -216,6 +232,7 @@ impl RemoteDevice {
         &mut self,
         description: &NetworkManagementFeatureDescriptionDataType,
         changes: bool,
+        limits: DiscoveryLimits,
     ) {
         let Some(address) = description
             .feature_address
@@ -224,6 +241,11 @@ impl RemoteDevice {
         else {
             return;
         };
+        let features: usize = self
+            .entities
+            .values()
+            .map(|entity| entity.features.len())
+            .sum();
         let Some(entity) = self.entities.get_mut(&address.entity) else {
             return;
         };
@@ -231,6 +253,9 @@ impl RemoteDevice {
             && description.last_state_change == Some(NetworkManagementStateChangeType::Removed)
         {
             entity.features.remove(&address.feature);
+            return;
+        }
+        if !entity.features.contains_key(&address.feature) && !below(limits.features, features) {
             return;
         }
         let functions = description
@@ -269,4 +294,9 @@ impl RemoteDevice {
             },
         );
     }
+}
+
+/// Whether `count` is below `limit`, if any.
+fn below(limit: Option<NonZeroUsize>, count: usize) -> bool {
+    limit.is_none_or(|limit| count < limit.get())
 }
