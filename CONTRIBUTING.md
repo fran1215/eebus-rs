@@ -56,62 +56,64 @@ ci: cache the cargo-deny advisory database
 The type decides what a commit means for the next release and where it appears in the
 [changelog](CHANGELOG.md):
 
-| Type | Next version | Changelog section |
-| ---- | ------------ | ----------------- |
-| `feat` | minor (0.1.0 → 0.2.0) | Features |
-| `fix`, `perf`, `refactor` | patch (0.1.0 → 0.1.1) | Bug fixes, Performance, Refactoring |
-| `chore(deps)`, `ci(deps)` | patch | Dependencies |
+| Commit | Next version | Changelog section |
+| ------ | ------------ | ----------------- |
+| `feat` | patch below 1.0 (0.1.1 → 0.1.2), minor from 1.0 | Features |
+| `fix`, `perf`, `refactor` | patch | Bug fixes, Performance, Refactoring |
+| A breaking change (`feat!:`, `fix!:`, ...) | minor below 1.0 (0.1.1 → 0.2.0), major from 1.0 | Its type's, marked **breaking** |
+| A changed version requirement in `Cargo.toml` (e.g. `chore(deps)`) | patch | Dependencies |
 | `docs`, `test`, `ci`, `build`, `style`, `chore` | no release on their own | Documentation, Tests, Build and CI, Style, Chores |
 
-A breaking change (`feat!:` or a `BREAKING CHANGE:` footer) bumps the minor version while
-eebus-rs is below 1.0.
+Below 1.0 this follows how Cargo reads versions: `^0.1.1` accepts 0.1.2 but not 0.2.0, so
+users get new features with `cargo update` and breaking changes only when they ask for
+them. [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks) compares the
+public API with the last published version, so a breaking change the commits don't
+announce still makes a breaking release.
+
+The changelog lists the commits that change a crate; changes to CI, the root README or
+this guide are left out, and so are commits that aren't conventional.
 
 ## Branches and releases
 
-Development happens on `dev`, and pull requests target `dev`. `main` only receives
-releases, so it always matches the latest one. Dependabot proposes its weekly updates
-against `dev` too.
+Work happens on short-lived branches with pull requests into `main`, which needs a pull
+request and passing checks. Dependabot proposes its weekly updates the same way.
 
-A release is a pull request from `dev` to `main`:
+[release-plz](https://release-plz.dev) makes the releases (`release-plz.toml`,
+`.github/workflows/release.yml`):
 
-1. **Open it.** The *Release PR* workflow (`.github/workflows/release-pr.yml`) looks at the
-   commits since the last release. If they only touch CI, docs, tests or chores, it titles
-   the pull request "Merge dev (no release)". Otherwise it works out the next version,
-   commits the version and its changelog section to `dev` as `chore(release): vX.Y.Z`, and
-   titles the pull request "Release vX.Y.Z". It does this again on every push to the pull
-   request, so pull `dev` before pushing more commits.
-2. **Merge it with a merge commit** once the checks pass. Squash and rebase merges would
-   give `main` copies of the `dev` commits and make the next release conflict. The
-   *Release* workflow (`.github/workflows/release.yml`) then tags the version on `main`,
-   creates the GitHub release with the changelog section as notes, and publishes the crates
-   to crates.io.
+1. **On every push to `main`**, the *Release PR* job keeps a pull request open with the
+   next version and its `CHANGELOG.md` section, when there is something to release. Its
+   description lists the changes and the result of cargo-semver-checks.
+2. **Merging it** releases: the *Release* job tags the version (`vX.Y.Z`), creates the
+   GitHub release with the changelog section as notes, and publishes the crates to
+   crates.io.
 
-`scripts/prepare-release.sh` is what the workflow runs. It also works locally, and takes a
-version to set one by hand (e.g. `scripts/prepare-release.sh 1.0.0`). It needs
-[git-cliff](https://git-cliff.org/) and `jq`.
+All crates share the workspace version and are released together. Don't name your own
+branches `release-plz-...`: release-plz treats pull requests from them as releases. To see
+what the next release would be, run [`release-plz update`](https://release-plz.dev/docs/usage/installation)
+locally: it writes the version and the changelog into the working tree without committing.
+
+The *Release PR* job opens the pull request with the `RELEASE_PLZ_TOKEN` secret: a
+fine-grained personal access token of the repository owner, for this repository only,
+with read and write access to *Contents* and *Pull requests*. Without it, the job uses the
+workflow's own token, and then CI doesn't start on the release pull request (closing and
+reopening the pull request starts it).
 
 ### Publishing to crates.io
 
-The *Release* workflow publishes with `scripts/publish-crates.sh`, in dependency order.
-Crates already published at the version are left out, so the job can be run again after a
-failure. crates.io takes at most 5 new crates at once and then 1 every 10 minutes, and the
-script waits out that limit.
-
-The workflow authenticates with crates.io's
+The *Release* job publishes with crates.io's
 [trusted publishing](https://crates.io/docs/trusted-publishing): crates.io accepts this
 repository's `release.yml` without a stored token. Each crate's page on crates.io lists it
 under *Settings → Trusted Publishing* (GitHub, owner `fran1215`, repository `eebus-rs`,
 workflow `release.yml`, no environment).
 
 Trusted publishing can't create crates, so the first release of a **new crate** needs a
-token:
-
-1. On crates.io, *Account Settings → API Tokens → New Token*, with the scopes
-   `publish-new` and `publish-update`, limited to the crate (or `eebus-*`), expiring soon.
-2. Add it to the repository as the Actions secret `CARGO_REGISTRY_TOKEN`. While it exists,
-   the workflow uses it instead of trusted publishing.
-3. After the release, add the trusted publisher to the new crate, delete the secret and
-   revoke the token.
+token: create one on crates.io (*Account Settings → API Tokens*, scopes `publish-new` and
+`publish-update`, expiring soon), add it as the Actions secret `CARGO_REGISTRY_TOKEN`, and
+pass it to the release step in `release.yml` (`CARGO_REGISTRY_TOKEN:
+${{ secrets.CARGO_REGISTRY_TOKEN }}` under `env`) for that release. Afterwards, add the
+trusted publisher to the new crate, and remove the line, the secret and the token.
+crates.io takes at most 5 new crates at once from an account, then 1 every 10 minutes.
 
 ## Regenerating the SPINE model
 

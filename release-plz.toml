@@ -1,0 +1,99 @@
+# release-plz (https://release-plz.dev) releases eebus-rs; .github/workflows/release.yml
+# runs it on every push to main. It keeps a release pull request open with the next
+# version and its changelog section, worked out from the conventional commits and checked
+# with cargo-semver-checks. Merging that pull request tags the version, creates the GitHub
+# release and publishes the crates to crates.io.
+#
+# The crates share the workspace version and are released together, under one tag
+# (vX.Y.Z), one GitHub release and one CHANGELOG.md, which eebus-tokio carries: it
+# depends on every other crate, so it is part of every release.
+
+[workspace]
+# Release when the release pull request is merged, not on every push to main.
+release_always = false
+# Commits that make a release: features, fixes, performance, refactoring, dependency
+# updates and breaking changes. The others (docs, ci, test, chore, ...) wait for the next
+# release and appear in its changelog. release-plz reports changed dependency
+# requirements in the root Cargo.toml as "chore: update Cargo.toml dependencies".
+release_commits = '^((feat|fix|perf|refactor)(\([^)]*\))?!?:|\w+(\([^)]*\))?!:|(chore|build|ci)\(deps\)|chore: update Cargo\.toml dependencies)'
+# Below 1.0, a feature bumps the patch version and a breaking change the minor version,
+# as Cargo reads 0.x versions (`features_always_increment_minor` stays false).
+# cargo-semver-checks (`semver_check`, on by default) catches breaking changes that the
+# commits don't announce.
+pr_name = "chore(release): v{{ version }}"
+# One changelog, tag and release for the workspace: see eebus-tokio below.
+changelog_update = false
+git_tag_enable = false
+git_release_enable = false
+
+[[package]]
+name = "eebus-tokio"
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
+changelog_include = [
+    "eebus-json",
+    "eebus-ship",
+    "eebus-ship-tokio",
+    "eebus-spine",
+    "eebus-spine-model",
+    "eebus-usecases",
+]
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+git_release_name = "eebus-rs v{{ version }}"
+
+# The changes of each version, grouped by the type of their conventional commits.
+[changelog]
+header = """
+# Changelog
+
+All notable changes to eebus-rs are documented here, grouped by the type of their
+conventional commits. The crates follow [Semantic Versioning](https://semver.org/);
+before 1.0, minor versions may break the API.
+"""
+# A version: its date, then its commits by group. Group names start with a sort key in
+# an HTML comment, which `striptags` removes. Changed dependency requirements have no
+# commit of their own (id 0000000), so no link.
+body = """
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
+{{ commit.message | split(pat="\n") | first | trim | upper_first }}\
+{% if commit.breaking %} (**breaking**){% endif %}\
+{% if commit.id != "0000000" %} ([{{ commit.id | truncate(length=7, end="") }}](https://github.com/fran1215/eebus-rs/commit/{{ commit.id }})){% endif %}\
+{% endfor %}
+{% endfor %}
+"""
+trim = false
+protect_breaking_commits = true
+sort_commits = "oldest"
+commit_preprocessors = [
+    # `feat(): ...` has an empty scope, which is not conventional: `feat: ...`.
+    { pattern = '^(\w+)\(\)', replace = "${1}" },
+    # Gitmoji codes such as `:sparkles:` are left out of the changelog.
+    { pattern = ':[a-z0-9_+-]+:\s*', replace = "" },
+    # `doc:` is the usual `docs:`.
+    { pattern = '^doc(\(|:)', replace = "docs${1}" },
+]
+commit_parsers = [
+    # Releases and merges are not changes.
+    { message = '^chore(\(release\))?: (release )?v?[0-9]', skip = true },
+    { message = '^Merge (pull request|branch|remote-tracking branch) ', skip = true },
+    { message = '^(chore|build|ci)\(deps\)', group = "<!-- 09 -->Dependencies" },
+    { message = '^chore: update Cargo\.toml dependencies', group = "<!-- 09 -->Dependencies" },
+    { message = '^feat', group = "<!-- 00 -->Features" },
+    { message = '^fix', group = "<!-- 01 -->Bug fixes" },
+    { message = '^perf', group = "<!-- 02 -->Performance" },
+    { message = '^refactor', group = "<!-- 03 -->Refactoring" },
+    { message = '^docs', group = "<!-- 04 -->Documentation" },
+    { message = '^test', group = "<!-- 05 -->Tests" },
+    { message = '^(build|ci)', group = "<!-- 06 -->Build and CI" },
+    { message = '^style', group = "<!-- 07 -->Style" },
+    { message = '^revert', group = "<!-- 08 -->Reverts" },
+    { message = '^chore', group = "<!-- 10 -->Chores" },
+    # Commits that are not conventional (e.g. "Initial commit") are left out.
+    { message = '.*', skip = true },
+]

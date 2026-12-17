@@ -1,11 +1,11 @@
 # Weekly updates of the Rust dependencies and the GitHub Actions, each as one pull
-# request against dev; CI checks them like any other change. The commit prefixes put
-# them under "Dependencies" in the changelog.
+# request against main; CI checks them like any other change. A cargo update that changes
+# a version requirement in Cargo.toml makes a release (release-plz.toml); lockfile and
+# action updates wait for the next one.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
-    target-branch: dev
     schedule:
       interval: weekly
     commit-message:
@@ -15,7 +15,6 @@ updates:
         patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
-    target-branch: dev
     schedule:
       interval: weekly
     commit-message:
