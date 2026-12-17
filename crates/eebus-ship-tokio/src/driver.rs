@@ -1,5 +1,6 @@
 //! Runs a sans-IO [`Connection`] over a WebSocket in a tokio task.
 
+use core::fmt::Display;
 use core::net::SocketAddr;
 use core::ops::ControlFlow;
 use core::time::Duration;
@@ -10,7 +11,7 @@ use eebus_ship::{Connection, NodePin, Role, Ski};
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -21,6 +22,8 @@ use tracing::debug;
 const PING_INTERVAL: Duration = Duration::from_secs(50);
 /// SHIP TS 10.4: the pong is due within 10 s.
 const PONG_TIMEOUT: Duration = Duration::from_secs(10);
+/// A peer that takes no frame for this long is gone, like one that misses a pong.
+const WRITE_TIMEOUT: Duration = PONG_TIMEOUT;
 /// Capacity of the command and event channels.
 const CHANNEL_CAPACITY: usize = 64;
 
@@ -132,6 +135,13 @@ impl ShipSender {
         self.command(Command::Ping).await
     }
 
+    /// A handle that does not keep the connection open.
+    pub(crate) fn downgrade(&self) -> WeakShipSender {
+        WeakShipSender {
+            commands: self.commands.downgrade(),
+        }
+    }
+
     /// Sends the PIN the peer expects; see [`Connection::send_pin`].
     ///
     /// # Errors
@@ -140,6 +150,22 @@ impl ShipSender {
     /// [`RequestError::Closed`] if the connection is closed.
     pub async fn send_pin(&self, pin: NodePin) -> Result<(), RequestError> {
         self.request(|reply| Command::SendPin { pin, reply }).await
+    }
+}
+
+/// A [`ShipSender`] that does not keep the connection open, so dropping the
+/// [`ShipConnection`] and every [`ShipSender`] still closes it.
+#[derive(Debug, Clone)]
+pub(crate) struct WeakShipSender {
+    commands: mpsc::WeakSender<Command>,
+}
+
+impl WeakShipSender {
+    /// The sender, unless the connection is closed or nobody holds it any more.
+    pub(crate) fn upgrade(&self) -> Option<ShipSender> {
+        self.commands
+            .upgrade()
+            .map(|commands| ShipSender { commands })
     }
 }
 
@@ -218,6 +244,7 @@ where
         websocket,
         commands,
         commands_open: true,
+        writable: true,
         events,
         next_ping: now + PING_INTERVAL,
         pong_due: None,
@@ -239,6 +266,8 @@ struct Driver<S> {
     websocket: WebSocketStream<S>,
     commands: mpsc::Receiver<Command>,
     commands_open: bool,
+    /// No write to the peer failed or timed out yet.
+    writable: bool,
     events: mpsc::Sender<Event>,
     next_ping: Instant,
     pong_due: Option<Instant>,
@@ -266,27 +295,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
     async fn flush(&mut self) -> ControlFlow<()> {
         while let Some(output) = self.connection.poll_output() {
             match output {
-                Output::Send(message) => {
+                Output::Send(message) if self.writable => {
                     let frame = Message::Binary(message.encode().into());
-                    if let Err(error) = self.websocket.send(frame).await {
-                        debug!(%error, "sending a SHIP message failed");
+                    if !bounded(self.websocket.send(frame), "sending a SHIP message").await {
+                        self.writable = false;
                         self.connection.handle_transport_closed();
                     }
                 }
+                // The transport failed: the connection is closing anyway.
+                Output::Send(_) => {}
                 Output::Event(event) => {
                     let closed = matches!(event, Event::Closed(_));
                     if self.events.send(event).await.is_err() {
                         debug!("the application no longer reads SHIP events");
                     }
                     if closed {
-                        if let Err(error) = self.websocket.close(None).await {
-                            debug!(%error, "closing the WebSocket failed");
-                        }
-                        // The WebSocket leaves its transport open; shutting it down ends
-                        // TLS with close_notify, so the session can be resumed later
-                        // (SHIP TS 9.6, RFC 5246 7.2.1).
-                        if let Err(error) = self.websocket.get_mut().shutdown().await {
-                            debug!(%error, "shutting down the transport failed");
+                        if self.writable {
+                            bounded(self.websocket.close(None), "closing the WebSocket").await;
+                            // The WebSocket leaves its transport open; shutting it down
+                            // ends TLS with close_notify, so the session can be resumed
+                            // later (SHIP TS 9.6, RFC 5246 7.2.1).
+                            bounded(
+                                self.websocket.get_mut().shutdown(),
+                                "shutting down the transport",
+                            )
+                            .await;
                         }
                         return ControlFlow::Break(());
                     }
@@ -327,8 +360,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
             code,
             reason: reason.into(),
         };
-        if let Err(error) = self.websocket.close(Some(frame)).await {
-            debug!(%error, "closing the WebSocket failed");
+        if !bounded(self.websocket.close(Some(frame)), "closing the WebSocket").await {
+            self.writable = false;
         }
         self.connection.handle_transport_closed();
     }
@@ -376,12 +409,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Driver<S> {
             return self.connection.handle_transport_closed();
         }
         if self.next_ping <= now {
-            if let Err(error) = self.websocket.send(Message::Ping(Bytes::new())).await {
-                debug!(%error, "sending a WebSocket ping failed");
+            let ping = self.websocket.send(Message::Ping(Bytes::new()));
+            if !bounded(ping, "sending a WebSocket ping").await {
+                self.writable = false;
                 return self.connection.handle_transport_closed();
             }
             self.next_ping = now + PING_INTERVAL;
             self.pong_due = Some(now + PONG_TIMEOUT);
+        }
+    }
+}
+
+/// Runs a write to the peer, giving up after [`WRITE_TIMEOUT`]: a peer that stops
+/// reading must not stall the connection. Whether it succeeded.
+async fn bounded<E: Display>(write: impl Future<Output = Result<(), E>>, what: &str) -> bool {
+    match timeout(WRITE_TIMEOUT, write).await {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            debug!(%error, "{what} failed");
+            false
+        }
+        Err(_) => {
+            debug!("{what} timed out: the peer takes no data");
+            false
         }
     }
 }
@@ -476,6 +526,62 @@ mod tests {
             }
         };
         assert_eq!(close.map(|frame| frame.code), Some(CloseCode::Unsupported));
+    }
+
+    /// A peer that neither sends nor takes any data.
+    struct Stuck;
+
+    impl AsyncRead for Stuck {
+        fn poll_read(
+            self: core::pin::Pin<&mut Self>,
+            _: &mut core::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> core::task::Poll<std::io::Result<()>> {
+            core::task::Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Stuck {
+        fn poll_write(
+            self: core::pin::Pin<&mut Self>,
+            _: &mut core::task::Context<'_>,
+            _: &[u8],
+        ) -> core::task::Poll<std::io::Result<usize>> {
+            core::task::Poll::Pending
+        }
+
+        fn poll_flush(
+            self: core::pin::Pin<&mut Self>,
+            _: &mut core::task::Context<'_>,
+        ) -> core::task::Poll<std::io::Result<()>> {
+            core::task::Poll::Pending
+        }
+
+        fn poll_shutdown(
+            self: core::pin::Pin<&mut Self>,
+            _: &mut core::task::Context<'_>,
+        ) -> core::task::Poll<std::io::Result<()>> {
+            core::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_takes_no_data_is_closed() {
+        let websocket = WebSocketStream::from_raw_socket(Stuck, WsRole::Client, None).await;
+        let started = Instant::now();
+        // The client's first message, the CMI, never leaves.
+        let mut client = spawn(
+            websocket,
+            Role::Client,
+            config(),
+            SKI,
+            "127.0.0.1:4711".parse().unwrap(),
+        );
+        assert_eq!(
+            client.next_event().await,
+            Some(Event::Closed(CloseReason::TransportClosed))
+        );
+        assert_eq!(started.elapsed(), WRITE_TIMEOUT);
     }
 
     #[tokio::test]

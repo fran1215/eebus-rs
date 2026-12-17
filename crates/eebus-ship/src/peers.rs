@@ -20,7 +20,9 @@
 //!   closes all but the most recent one.
 //! - **Connection limits** (SHIP TS 8.1). With a limit of `x` connections, at most
 //!   `x - 1` are used as client and at most `x - 1` as server, so one of each kind is
-//!   always possible ([`Peers::can_accept`]).
+//!   always possible ([`Peers::can_accept`]). Nodes that are not registered get only
+//!   a few incoming connections ([`PeersConfig::max_unregistered`]), so they cannot
+//!   take the room of registered ones.
 //! - **Auto accept** (SHIP TS 5, 12.3.1.1). Optionally, unknown nodes that connect are
 //!   accepted, and one node that announces `register=true` is connected to.
 
@@ -50,6 +52,11 @@ const DOUBLE_CONNECTION_PING_WAIT: Duration = Duration::from_secs(11);
 pub struct PeersConfig {
     /// Maximum number of simultaneous connections (SHIP TS 8.1); `None` is unlimited.
     pub max_connections: Option<NonZeroUsize>,
+    /// Maximum number of simultaneous incoming connections from nodes that are not
+    /// registered: unknown ones waiting in the SHIP Hello for the application, and
+    /// auto-accepted ones before data exchange. Anyone on the network can open these,
+    /// so the default is 8; `None` is unlimited.
+    pub max_unregistered: Option<NonZeroUsize>,
     /// Random delay before each connection attempt to a node: the first range applies
     /// to the first attempt, the second to the next one, and the last one to all
     /// further attempts. Data exchange resets the sequence. Default: 0-3 s, 3-10 s,
@@ -66,6 +73,7 @@ impl Default for PeersConfig {
         let secs = Duration::from_secs;
         Self {
             max_connections: None,
+            max_unregistered: NonZeroUsize::new(8),
             retry_delays: vec![secs(0)..secs(3), secs(3)..secs(10), secs(10)..secs(20)],
             auto_accept: false,
         }
@@ -323,7 +331,8 @@ impl Peers {
     ///
     /// # Errors
     ///
-    /// [`ConnectionLimit`] if the connection exceeds the limit: close it.
+    /// [`ConnectionLimit`] if the connection exceeds a limit
+    /// ([`PeersConfig::max_connections`], [`PeersConfig::max_unregistered`]): close it.
     pub fn connection_opened(
         &mut self,
         ski: Ski,
@@ -332,8 +341,11 @@ impl Peers {
     ) -> Result<Admission, ConnectionLimit> {
         // An outgoing connection counted as client while it was being established.
         // A refused one leaves no trace.
-        if role == Role::Server && !self.has_room(Role::Server) {
-            return Err(ConnectionLimit);
+        if role == Role::Server {
+            let registered = self.known.get(&ski).is_some_and(|peer| peer.registered);
+            if !self.has_room(Role::Server) || (!registered && !self.has_room_for_unregistered()) {
+                return Err(ConnectionLimit);
+            }
         }
         let peer = self.known.entry(ski).or_default();
         if role == Role::Client {
@@ -529,6 +541,18 @@ impl Peers {
         }
     }
 
+    /// Room for another incoming connection from a node that is not registered.
+    fn has_room_for_unregistered(&self) -> bool {
+        self.config.max_unregistered.is_none_or(|max| {
+            let unregistered = self
+                .connections
+                .values()
+                .filter(|connection| connection.trust != PeerTrust::Registered)
+                .count();
+            unregistered < max.get()
+        })
+    }
+
     /// Whether this node should be trying to connect to `ski`.
     fn wants_connection(&self, ski: Ski) -> bool {
         let Some(peer) = self.known.get(&ski) else {
@@ -709,5 +733,29 @@ mod tests {
             Err(ConnectionLimit)
         );
         assert_eq!(known(&peers), vec![ski(1)]);
+    }
+
+    #[test]
+    fn unregistered_nodes_cannot_take_the_room_of_registered_ones() {
+        let now = Instant::now();
+        let config = PeersConfig {
+            max_unregistered: NonZeroUsize::new(2),
+            ..PeersConfig::default()
+        };
+        let mut peers = Peers::new(ski(0), config, 1);
+        let first = peers.connection_opened(ski(1), Role::Server, now).unwrap();
+        peers.connection_opened(ski(2), Role::Server, now).unwrap();
+        assert_eq!(
+            peers.connection_opened(ski(3), Role::Server, now),
+            Err(ConnectionLimit)
+        );
+        // Registered nodes still get in, and so does an unknown one once it is
+        // registered, freeing its place.
+        peers.register(ski(4), now);
+        peers.connection_opened(ski(4), Role::Server, now).unwrap();
+        peers.register(ski(1), now);
+        peers.connection_opened(ski(3), Role::Server, now).unwrap();
+        // The registered node keeps its connection.
+        assert!(peers.connections.contains_key(&first.id));
     }
 }

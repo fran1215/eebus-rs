@@ -77,7 +77,7 @@ let mut device = LocalDevice::new(
 device.add_entity(vec![1], LocalEntity::new(EntityTypeType::HeatPumpAppliance))?;
 let lpc = CsLpc::new(&mut device, &[1], CsLpcConfig::new(4_200.0))?;
 
-let config = EebusConfig { ship, device, spine: SpineConfig::default() };
+let config = EebusConfig::new(ship, device);
 let mut node = EebusNode::with_use_cases(config, lpc).await?;
 node.register(control_box); // the SKI of the control box to trust
 

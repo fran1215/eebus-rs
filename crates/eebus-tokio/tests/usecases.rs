@@ -12,7 +12,7 @@ use core::time::Duration;
 use eebus_ship::peers::Endpoint;
 use eebus_ship_tokio::{Identity, NodeConfig};
 use eebus_spine::model::{DeviceTypeType, EntityTypeType};
-use eebus_spine::{LocalDevice, LocalEntity, SpineConfig};
+use eebus_spine::{LocalDevice, LocalEntity};
 use eebus_tokio::{EebusConfig, EebusEvent, EebusNode};
 use eebus_usecases::lpc::{
     CsEvent, CsLpc, CsLpcConfig, EgEvent, EgLpc, EgLpcConfig, LoadLimit, LpcState,
@@ -25,15 +25,10 @@ const WAIT: Duration = Duration::from_secs(10);
 
 fn config(address: &str, device: LocalDevice) -> EebusConfig {
     let identity = Identity::generate("test").unwrap();
-    EebusConfig {
-        ship: NodeConfig {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            mdns: None,
-            ..NodeConfig::new(identity, address.replace(':', "-"), "test")
-        },
-        device,
-        spine: SpineConfig::default(),
-    }
+    let mut ship = NodeConfig::new(identity, address.replace(':', "-"), "test");
+    ship.listen = "127.0.0.1:0".parse().unwrap();
+    ship.mdns = None;
+    EebusConfig::new(ship, device)
 }
 
 async fn until<U, T>(

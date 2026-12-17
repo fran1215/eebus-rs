@@ -16,7 +16,6 @@ use eebus_spine::model::{
 };
 use eebus_spine::{
     Event, FeatureAddress, LocalDevice, LocalEntity, LocalFeature, Operations, RemoteId,
-    SpineConfig,
 };
 use eebus_tokio::{EebusConfig, EebusEvent, EebusNode};
 use tokio::time::timeout;
@@ -32,18 +31,12 @@ async fn node(address: &str, device_type: DeviceTypeType, feature: LocalFeature)
             LocalEntity::new(EntityTypeType::Cem).with_feature(1, feature),
         )
         .unwrap();
-    let ship = NodeConfig {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        mdns: None,
-        ..NodeConfig::new(identity, address.replace(':', "-"), "test")
-    };
-    EebusNode::start(EebusConfig {
-        ship,
-        device,
-        spine: SpineConfig::default(),
-    })
-    .await
-    .unwrap()
+    let mut ship = NodeConfig::new(identity, address.replace(':', "-"), "test");
+    ship.listen = "127.0.0.1:0".parse().unwrap();
+    ship.mdns = None;
+    EebusNode::start(EebusConfig::new(ship, device))
+        .await
+        .unwrap()
 }
 
 fn measurement(value: i64) -> DataChoiceGroup {
@@ -71,8 +64,9 @@ async fn until<T>(node: &mut EebusNode, mut wanted: impl FnMut(EebusEvent) -> Op
     .expect("event not seen")
 }
 
-#[tokio::test]
-async fn nodes_discover_each_other_and_exchange_spine_data() {
+/// A CEM and a sensor, connected: the CEM's remote id for the sensor and the
+/// sensor's measurement server.
+async fn pair() -> (EebusNode, EebusNode, RemoteId, FeatureAddress) {
     let client = LocalFeature::new(FeatureTypeType::Measurement, RoleType::Client);
     let server = LocalFeature::new(FeatureTypeType::Measurement, RoleType::Server)
         .with_function(FunctionType::MeasurementListData, Operations::READ);
@@ -122,6 +116,12 @@ async fn nodes_discover_each_other_and_exchange_spine_data() {
         .await
         .unwrap()
         .expect("the sensor's measurement server");
+    (cem, sensor, remote, server)
+}
+
+#[tokio::test]
+async fn nodes_discover_each_other_and_exchange_spine_data() {
+    let (mut cem, sensor, remote, server) = pair().await;
 
     // Subscribe and read.
     let client = FeatureAddress::local([1], 1);
@@ -166,4 +166,36 @@ async fn nodes_discover_each_other_and_exchange_spine_data() {
     })
     .await;
     assert_eq!(*notified, measurement(231));
+}
+
+#[tokio::test]
+async fn a_peer_that_cannot_keep_up_is_disconnected() {
+    let (mut cem, sensor, remote, server) = pair().await;
+
+    // Far more datagrams at once than the connection may queue.
+    let client = FeatureAddress::local([1], 1);
+    cem.spine(move |spine, now| {
+        for _ in 0..2_000 {
+            spine
+                .read(
+                    remote,
+                    &client,
+                    &server,
+                    &FunctionType::MeasurementListData,
+                    now,
+                )
+                .unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let ski = until(&mut cem, |event| {
+        if let EebusEvent::Disconnected { ski, .. } = event {
+            Some(ski)
+        } else {
+            None
+        }
+    })
+    .await;
+    assert_eq!(ski, sensor.ski());
 }
