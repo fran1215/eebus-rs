@@ -4,6 +4,14 @@ All notable changes to eebus-rs are documented here, grouped by the type of thei
 conventional commits. The crates follow [Semantic Versioning](https://semver.org/);
 before 1.0, minor versions may break the API.
 
+## [0.1.3] - 2026-12-17
+
+### Bug fixes
+
+- **lpc:** A limit too long for the clock has no end ([08eee43](https://github.com/fran1215/eebus-rs/commit/08eee43050bc7be7c5bb7b4ed1cce07ed98b08cb))
+- **spine:** Survive durations and dates too large for the clock ([b72d34e](https://github.com/fran1215/eebus-rs/commit/b72d34e278db3cf7ab5a5a7993f6d6bc40e411da))
+
+
 ## [0.1.2] - 2026-12-17
 
 ### Dependencies
