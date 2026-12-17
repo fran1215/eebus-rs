@@ -29,8 +29,10 @@ use crate::common::{
 use crate::heartbeat::Heartbeat;
 use crate::{RemoteEntityId, SetupError, UseCase, UseCaseEvent};
 
-/// Settings of an [`EgLpc`].
+/// Settings of an [`EgLpc`]. Start from [`EgLpcConfig::default`] and change the
+/// fields you need; more may be added.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EgLpcConfig {
     /// How often the heartbeat is sent, at most 60 s (LPC-TS-006). Default: 30 s.
     pub heartbeat_interval: Duration,

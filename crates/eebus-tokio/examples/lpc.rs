@@ -158,14 +158,9 @@ async fn controllable_system(
 ) -> Result<(), Box<dyn Error>> {
     let mut device = LocalDevice::new(address, Some(DeviceTypeType::HeatGenerationSystem));
     device.add_entity(vec![1], LocalEntity::new(EntityTypeType::HeatPumpAppliance))?;
-    let cs = CsLpc::new(
-        &mut device,
-        &[1],
-        CsLpcConfig {
-            nominal_max: Some(9_000.0),
-            ..CsLpcConfig::new(4_200.0)
-        },
-    )?;
+    let mut config = CsLpcConfig::new(4_200.0);
+    config.nominal_max = Some(9_000.0);
+    let cs = CsLpc::new(&mut device, &[1], config)?;
     let all = Measurand::ALL
         .into_iter()
         .fold(MuMpcConfig::new(Phases::Abc), MuMpcConfig::with);

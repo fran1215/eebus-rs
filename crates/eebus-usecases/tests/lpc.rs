@@ -11,8 +11,11 @@ mod link;
 
 use core::time::Duration;
 
-use eebus_spine::model::{DeviceTypeType, EntityTypeType};
-use eebus_spine::{ErrorNumber, Event, LocalDevice, LocalEntity};
+use eebus_spine::model::{
+    DataChoiceGroup, DeviceTypeType, EntityTypeType, FeatureTypeType, FunctionType, RoleType,
+    ScaledNumberType,
+};
+use eebus_spine::{ErrorNumber, Event, FeatureAddress, LocalDevice, LocalEntity, LocalFeature};
 use eebus_usecases::lpc::{
     Approval, CsEvent, CsLpc, CsLpcConfig, EgEvent, EgLpc, EgLpcConfig, LoadLimit, LpcError,
     LpcState,
@@ -47,10 +50,16 @@ fn heat_pump(config: CsLpcConfig) -> (LocalDevice, CsLpc) {
 }
 
 fn config() -> CsLpcConfig {
-    CsLpcConfig {
-        nominal_max: Some(9_000.0),
-        ..CsLpcConfig::new(4_200.0)
-    }
+    let mut config = CsLpcConfig::new(4_200.0);
+    config.nominal_max = Some(9_000.0);
+    config
+}
+
+/// [`config`] changed by `change`.
+fn config_with(change: impl FnOnce(&mut CsLpcConfig)) -> CsLpcConfig {
+    let mut config = config();
+    change(&mut config);
+    config
 }
 
 fn limit(watts: f64, duration: Option<Duration>) -> LoadLimit {
@@ -262,10 +271,7 @@ fn start_without_energy_guard_becomes_autonomous() {
     // Without the autonomous state, the CS stays in "init".
     let mut link = Link::new(
         energy_guard(),
-        heat_pump(CsLpcConfig {
-            autonomous: false,
-            ..config()
-        }),
+        heat_pump(config_with(|config| config.autonomous = false)),
     );
     link.a.sending = false;
     link.advance(Duration::from_secs(600));
@@ -277,10 +283,9 @@ fn start_without_energy_guard_becomes_autonomous() {
 fn application_approves_or_rejects_limits() {
     let mut link = Link::new(
         energy_guard(),
-        heat_pump(CsLpcConfig {
-            approval: Approval::Application,
-            ..config()
-        }),
+        heat_pump(config_with(|config| {
+            config.approval = Approval::Application;
+        })),
     );
     drop(cs_events(&mut link));
     let system = system(&link);
@@ -325,6 +330,116 @@ fn application_approves_or_rejects_limits() {
 }
 
 #[test]
+fn only_energy_guards_write_limits() {
+    // The EG's device has a second entity with a LoadControl client of its own.
+    let (mut device, eg) = energy_guard();
+    let client = LocalFeature::new(FeatureTypeType::LoadControl, RoleType::Client);
+    device
+        .add_entity(
+            vec![2],
+            LocalEntity::new(EntityTypeType::Generic).with_feature(1, client),
+        )
+        .unwrap();
+    let mut link = Link::new((device, eg), heat_pump(config()));
+    assert_eq!(
+        write_limit(&mut link, limit(5_000.0, None)),
+        ErrorNumber::NoError
+    );
+
+    // It binds and writes the same limit function with another value.
+    let (peer, now) = (link.a.peer, link.now);
+    let function = FunctionType::LoadControlLimitListData;
+    let remote = link.a.spine.remote(peer).unwrap();
+    let server = remote
+        .find_features(&FeatureTypeType::LoadControl, RoleType::Server)
+        .next()
+        .unwrap();
+    let Some(DataChoiceGroup::LoadControlLimitListData(mut list)) = remote
+        .feature(&server)
+        .and_then(|feature| feature.data(&function))
+        .cloned()
+    else {
+        panic!("the EG knows the limit");
+    };
+    list.load_control_limit_data[0].value = Some(ScaledNumberType {
+        number: Some(1_000),
+        scale: Some(0),
+    });
+    let client = FeatureAddress::local([2], 1);
+    link.a
+        .with(|spine, _| spine.bind(peer, &client, &server, now))
+        .unwrap();
+    link.run();
+    let data = DataChoiceGroup::LoadControlLimitListData(list);
+    let counter = link
+        .a
+        .with(|spine, _| spine.write(peer, &client, &server, data, now))
+        .unwrap();
+    link.run();
+    assert_eq!(result(&mut link, counter), ErrorNumber::CommandRejected);
+    assert_eq!(link.b.use_cases.power_limit(), Some(5_000.0));
+}
+
+#[test]
+fn limits_waiting_for_approval_are_withdrawn() {
+    let mut link = Link::new(
+        energy_guard(),
+        heat_pump(config_with(|config| {
+            config.approval = Approval::Application;
+        })),
+    );
+    drop(cs_events(&mut link));
+    let system = system(&link);
+    let request = |link: &mut Link<EgLpc, CsLpc>| {
+        let now = link.now;
+        let counter = link
+            .a
+            .with(|spine, eg| eg.write_limit(spine, &system, limit(5_000.0, None), now))
+            .unwrap();
+        link.run();
+        counter
+    };
+    let requested = |link: &mut Link<EgLpc, CsLpc>| {
+        cs_events(link)
+            .into_iter()
+            .find_map(|event| match event {
+                CsEvent::LimitRequested(pending) => Some(pending.id),
+                _ => None,
+            })
+            .expect("the limit waits for approval")
+    };
+
+    // Not answered within the response delay: the EG gets a timeout, and control
+    // starts without a limit, as after a rejection (LPC-TS-018).
+    let counter = request(&mut link);
+    let id = requested(&mut link);
+    link.advance(Duration::from_secs(10));
+    assert!(cs_events(&mut link).contains(&CsEvent::LimitRequestWithdrawn(id)));
+    assert_eq!(result(&mut link, counter), ErrorNumber::Timeout);
+    assert_eq!(link.b.use_cases.pending_limits().count(), 0);
+    assert_eq!(link.b.use_cases.state(), LpcState::UnlimitedControlled);
+    let now = link.now;
+    assert!(link.b.with(|spine, cs| cs.approve(spine, id, now)).is_err());
+
+    // Only a few wait at once.
+    let counters: Vec<u64> = (0..17).map(|_| request(&mut link)).collect();
+    assert_eq!(link.b.use_cases.pending_limits().count(), 16);
+    assert_eq!(result(&mut link, counters[16]), ErrorNumber::Overload);
+
+    // The EG disconnects: nobody waits for the results any more.
+    drop(cs_events(&mut link));
+    let peer = link.b.peer;
+    link.b.spine.disconnected(peer);
+    link.run();
+    let withdrawn = cs_events(&mut link)
+        .into_iter()
+        .filter(|event| matches!(event, CsEvent::LimitRequestWithdrawn(_)))
+        .count();
+    assert_eq!(withdrawn, 16);
+    assert_eq!(link.b.use_cases.pending_limits().count(), 0);
+}
+
+#[test]
 fn writes_without_a_recent_heartbeat_are_not_evaluated() {
     let mut link = Link::new(energy_guard(), heat_pump(config()));
     // The heartbeats after the one at the connection get lost.
@@ -354,10 +469,9 @@ fn writes_without_a_recent_heartbeat_are_not_evaluated() {
 fn invalid_values_are_refused() {
     let mut link = Link::new(
         energy_guard(),
-        heat_pump(CsLpcConfig {
-            failsafe_duration_max: Duration::from_secs(6 * HOURS),
-            ..config()
-        }),
+        heat_pump(config_with(|config| {
+            config.failsafe_duration_max = Duration::from_secs(6 * HOURS);
+        })),
     );
     let system = system(&link);
     let now = link.now;
@@ -426,14 +540,8 @@ fn configuration_is_checked() {
         .unwrap();
     let invalid = [
         CsLpcConfig::new(-1.0),
-        CsLpcConfig {
-            failsafe_duration: Duration::from_secs(HOURS),
-            ..config()
-        },
-        CsLpcConfig {
-            heartbeat_interval: Duration::from_secs(61),
-            ..config()
-        },
+        config_with(|config| config.failsafe_duration = Duration::from_secs(HOURS)),
+        config_with(|config| config.heartbeat_interval = Duration::from_secs(61)),
     ];
     for config in invalid {
         assert!(CsLpc::new(&mut device, &[1], config).is_err());

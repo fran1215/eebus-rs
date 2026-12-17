@@ -22,8 +22,10 @@ use crate::common::{
 };
 use crate::{SetupError, UseCase, UseCaseEvent};
 
-/// Settings of a [`MuMpc`].
+/// Settings of a [`MuMpc`]. Start from [`MuMpcConfig::new`] and change the fields you
+/// need; more may be added.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MuMpcConfig {
     /// The phases the device is connected to.
     pub phases: Phases,
