@@ -8,7 +8,8 @@
 //! The stack of SHIP TS v1.0.1:
 //!
 //! - **Discovery** ([`Discovery`]): DNS-SD/mDNS service `_ship._tcp` with the SHIP TXT
-//!   record (chapter 7).
+//!   record (chapter 7), on every network interface or on those selected with
+//!   [`Interfaces`].
 //! - **TLS 1.2** with OpenSSL (chapter 9): mutual authentication with self-signed
 //!   ECDSA P-256 certificates, the mandatory `TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256`
 //!   and the optional `..._AES_128_GCM_SHA256` suites, TLS records of at most 1024
@@ -98,8 +99,9 @@ mod transport;
 mod websocket;
 
 pub use discovery::{
-    Announcement, Browser, DiscoveredNode, Discovery, DiscoveryError, DiscoveryEvent,
-    PAIRING_DOMAIN, PairingBrowser, PairingEvent, Rename, Renames, SERVICE_DOMAIN, ServiceName,
+    Announcement, Browser, DiscoveredNode, Discovery, DiscoveryError, DiscoveryEvent, Interface,
+    Interfaces, PAIRING_DOMAIN, PairingBrowser, PairingEvent, Rename, Renames, SERVICE_DOMAIN,
+    ServiceName,
 };
 pub use driver::{RequestError, ShipConnection, ShipSender};
 pub use identity::{Identity, IdentityError, fingerprint_of, ski_of};

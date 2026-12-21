@@ -13,7 +13,8 @@ the nodes you trust, reconnects, and resolves double connections and connection 
 It also offers the SHIP Pairing Service: trust from a QR code scan, without exchanging
 SKIs by hand. Under it:
 
-- **Discovery:** mDNS/DNS-SD `_ship._tcp` with the SHIP TXT record.
+- **Discovery:** mDNS/DNS-SD `_ship._tcp` with the SHIP TXT record, on every network
+  interface or only on those you select.
 - **TLS 1.2** with OpenSSL: mutual authentication with self-signed ECDSA P-256
   certificates, both SHIP cipher suites, 1024-byte records and session resumption.
 - **WebSocket** with the subprotocol `ship` and keepalive.
