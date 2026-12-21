@@ -210,7 +210,8 @@ with its `hems` and `controlbox`; MPC) and NIBE's openeebus (pairing in both rol
 - Self-signed node certificates, SKI derivation (RFC 3280 method 1)
 - TLS 1.2 with both SHIP cipher suites (AES-128-CBC-SHA256 and AES-128-GCM-SHA256),
   1024-byte records, SKI-based trust, session resumption in both roles (SHIP TS 9.6)
-- WebSocket subprotocol `ship`, ping/pong keepalive, mDNS announce and browse
+- WebSocket subprotocol `ship`, ping/pong keepalive, mDNS announce and browse on all or
+  selected network interfaces
 - Node policy: registration and reconnection with growing random delays (SHIP TS 5, 6), retry
   rules after Hello abort and `removedConnection`, double connections by SKI (SHIP TS 12.2.2),
   connection limits (SHIP TS 8.1), auto accept (SHIP TS 12.3.1.1), mDNS TTL and name conflicts

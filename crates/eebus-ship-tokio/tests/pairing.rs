@@ -29,12 +29,7 @@ fn config(name: &str, mdns: bool) -> NodeConfig {
     let identity = Identity::generate("test node").unwrap();
     let ship_id = format!("{name}-{}", &identity.ski().to_string()[..8]);
     let millis = Duration::from_millis;
-    let mdns = mdns.then(|| MdnsConfig {
-        instance: ship_id.clone(),
-        brand: None,
-        device_type: None,
-        model: None,
-    });
+    let mdns = mdns.then(|| MdnsConfig::new(ship_id.clone()));
     let mut config = NodeConfig::new(identity, ship_id, "test");
     config.listen = "127.0.0.1:0".parse().unwrap();
     config.mdns = mdns;

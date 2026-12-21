@@ -4,7 +4,7 @@ use core::net::IpAddr;
 
 use eebus_ship::discovery::{TxtError, TxtRecord};
 use eebus_ship::pairing::PairingRequest;
-use mdns_sd::{DaemonEvent, ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{DaemonEvent, IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use tracing::debug;
 
 /// The SHIP service type in the mDNS domain.
@@ -82,6 +82,87 @@ pub enum DiscoveryEvent {
     Removed(ServiceName),
 }
 
+/// The network interfaces mDNS uses, to announce this node and to find others.
+///
+/// By default it uses every interface: those of the local network, but also loopback,
+/// container bridges and VPN tunnels, whose addresses then appear in the announcement
+/// as well. Select the interfaces of the network the other SHIP nodes are on to leave
+/// the rest out. Interfaces that come up later, or get new addresses, are selected the
+/// same way.
+///
+/// # Example
+///
+/// ```
+/// use eebus_ship_tokio::{Interface, Interfaces, MdnsConfig};
+///
+/// let mut mdns = MdnsConfig::new("Example heat pump");
+/// // The local network only, not the Docker bridges or a VPN.
+/// mdns.interfaces = Interfaces::Only(vec![Interface::Name("eth0".to_owned())]);
+/// // Or: IPv4 everywhere except on the Docker bridge.
+/// mdns.interfaces = Interfaces::Except(vec![
+///     Interface::Ipv6,
+///     Interface::Name("docker0".to_owned()),
+/// ]);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Interfaces {
+    /// Every interface.
+    #[default]
+    All,
+    /// Only the interfaces that match one of these. With none, mDNS neither sends nor
+    /// receives anything.
+    Only(Vec<Interface>),
+    /// Every interface except those that match one of these.
+    Except(Vec<Interface>),
+}
+
+impl Interfaces {
+    /// Applies the selection to `daemon`, which starts with every interface enabled and
+    /// applies its selections in order, the last match winning.
+    fn apply(&self, daemon: &ServiceDaemon) -> Result<(), mdns_sd::Error> {
+        match self {
+            Self::All => Ok(()),
+            Self::Only(selected) => {
+                daemon.disable_interface(IfKind::All)?;
+                daemon.enable_interface(if_kinds(selected))
+            }
+            Self::Except(excluded) => daemon.disable_interface(if_kinds(excluded)),
+        }
+    }
+}
+
+/// Network interfaces to select in [`Interfaces`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Interface {
+    /// The interface with this name, such as `eth0` or `wlan0`.
+    Name(String),
+    /// The interface that has this address, for that address's IP version only.
+    Address(IpAddr),
+    /// IPv4 on every interface. SHIP permits both IPv4 and IPv6 (SHIP TS 4).
+    Ipv4,
+    /// IPv6 on every interface.
+    Ipv6,
+    /// The loopback interface (`127.0.0.1` and `::1`).
+    Loopback,
+}
+
+/// The `mdns-sd` selections for `interfaces`.
+fn if_kinds(interfaces: &[Interface]) -> Vec<IfKind> {
+    let mut kinds = Vec::with_capacity(interfaces.len());
+    for interface in interfaces {
+        match interface {
+            Interface::Name(name) => kinds.push(IfKind::Name(name.clone())),
+            Interface::Address(address) => kinds.push(IfKind::Addr(*address)),
+            Interface::Ipv4 => kinds.push(IfKind::IPv4),
+            Interface::Ipv6 => kinds.push(IfKind::IPv6),
+            Interface::Loopback => kinds.extend([IfKind::LoopbackV4, IfKind::LoopbackV6]),
+        }
+    }
+    kinds
+}
+
 /// The mDNS service: announces this node and browses for others. It runs in a thread
 /// of its own; cloning it gives another handle to the same service.
 #[derive(Clone)]
@@ -96,18 +177,29 @@ impl core::fmt::Debug for Discovery {
 }
 
 impl Discovery {
-    /// Starts the mDNS service.
+    /// Starts the mDNS service on every network interface.
     ///
     /// # Errors
     ///
     /// [`DiscoveryError::Mdns`] if the mDNS sockets cannot be opened.
     pub fn new() -> Result<Self, DiscoveryError> {
-        Ok(Self {
-            daemon: ServiceDaemon::new()?,
-        })
+        Self::with_interfaces(&Interfaces::All)
     }
 
-    /// Announces this node on all network interfaces.
+    /// Starts the mDNS service on the selected network interfaces.
+    ///
+    /// # Errors
+    ///
+    /// [`DiscoveryError::Mdns`] if the mDNS sockets cannot be opened.
+    pub fn with_interfaces(interfaces: &Interfaces) -> Result<Self, DiscoveryError> {
+        let daemon = ServiceDaemon::new()?;
+        // The daemon handles commands in order, so this applies before anything is
+        // announced or browsed.
+        interfaces.apply(&daemon)?;
+        Ok(Self { daemon })
+    }
+
+    /// Announces this node on the network interfaces of the service.
     ///
     /// # Errors
     ///
@@ -133,9 +225,9 @@ impl Discovery {
         Ok(name)
     }
 
-    /// Announces a SHIP Pairing Service request (devZ) as `instance` on all network
-    /// interfaces, on the host of this node. Use a new instance name for every request
-    /// (section 5.5).
+    /// Announces a SHIP Pairing Service request (devZ) as `instance` on the network
+    /// interfaces of the service, on the host of this node. Use a new instance name for
+    /// every request (section 5.5).
     ///
     /// # Errors
     ///
@@ -370,5 +462,100 @@ impl Renames {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::time::Duration;
+
+    use mdns_sd::{DaemonStatus, EnabledIntf, Membership};
+
+    use super::*;
+
+    /// The interfaces an mDNS service started with `interfaces` uses.
+    fn enabled(interfaces: &Interfaces) -> Vec<EnabledIntf> {
+        let discovery = Discovery::with_interfaces(interfaces).unwrap();
+        let status = discovery
+            .daemon
+            .status()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        discovery.shutdown().unwrap();
+        let DaemonStatus::Running(state) = status else {
+            panic!("mDNS is not running: {status:?}");
+        };
+        state.enabled_intfs().to_vec()
+    }
+
+    /// The addresses mDNS uses on `interface`.
+    fn addresses(interface: &EnabledIntf) -> impl Iterator<Item = &IpAddr> {
+        interface
+            .ipv4()
+            .into_iter()
+            .chain(interface.ipv6())
+            .flat_map(Membership::addrs)
+    }
+
+    /// The name of an interface of this host.
+    fn some_interface() -> String {
+        let all = enabled(&Interfaces::All);
+        all.first().expect("no network interface").name().to_owned()
+    }
+
+    #[test]
+    fn only_a_named_interface() {
+        let name = some_interface();
+        let only = enabled(&Interfaces::Only(vec![Interface::Name(name.clone())]));
+        assert!(!only.is_empty());
+        assert!(only.iter().all(|interface| interface.name() == name));
+    }
+
+    #[test]
+    fn all_but_a_named_interface() {
+        let name = some_interface();
+        let except = enabled(&Interfaces::Except(vec![Interface::Name(name.clone())]));
+        assert!(except.iter().all(|interface| interface.name() != name));
+    }
+
+    #[test]
+    fn only_an_address() {
+        let localhost = IpAddr::from([127, 0, 0, 1]);
+        let only = enabled(&Interfaces::Only(vec![Interface::Address(localhost)]));
+        assert!(!only.is_empty());
+        assert!(only.iter().all(|interface| interface.ipv6().is_none()));
+        assert!(only.iter().all(|interface| {
+            interface
+                .ipv4()
+                .is_some_and(|membership| membership.addrs().contains(&localhost))
+        }));
+    }
+
+    #[test]
+    fn only_ipv4() {
+        let only = enabled(&Interfaces::Only(vec![Interface::Ipv4]));
+        // Every host has 127.0.0.1.
+        assert!(!only.is_empty());
+        assert!(only.iter().flat_map(addresses).all(IpAddr::is_ipv4));
+    }
+
+    #[test]
+    fn all_but_ipv6() {
+        let except = enabled(&Interfaces::Except(vec![Interface::Ipv6]));
+        assert!(!except.is_empty());
+        assert!(except.iter().flat_map(addresses).all(IpAddr::is_ipv4));
+    }
+
+    #[test]
+    fn only_loopback() {
+        let only = enabled(&Interfaces::Only(vec![Interface::Loopback]));
+        assert!(!only.is_empty());
+        assert!(only.iter().flat_map(addresses).all(IpAddr::is_loopback));
+    }
+
+    #[test]
+    fn only_nothing() {
+        assert!(enabled(&Interfaces::Only(Vec::new())).is_empty());
     }
 }

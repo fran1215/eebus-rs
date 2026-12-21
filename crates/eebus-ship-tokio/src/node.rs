@@ -25,8 +25,8 @@ use tracing::debug;
 use crate::driver::WeakShipSender;
 use crate::{
     Announcement, Browser, DiscoveredNode, Discovery, DiscoveryError, DiscoveryEvent, Identity,
-    Incoming, PairingBrowser, PairingEvent, PendingConnection, Rename, Renames, ServiceName,
-    ShipConnection, ShipConnector, ShipListener, ShipSender, TransportError,
+    Incoming, Interfaces, PairingBrowser, PairingEvent, PendingConnection, Rename, Renames,
+    ServiceName, ShipConnection, ShipConnector, ShipListener, ShipSender, TransportError,
 };
 
 /// Capacity of the event queue of every connection handed to the application.
@@ -35,8 +35,10 @@ const EVENT_CAPACITY: usize = 64;
 /// the node does not spin until some are free again.
 const ACCEPT_ERROR_PAUSE: Duration = Duration::from_secs(1);
 
-/// How a node presents itself via mDNS (SHIP TS 7).
+/// How a node presents itself via mDNS (SHIP TS 7), and on which network interfaces.
+/// Start from [`MdnsConfig::new`] and change the fields you need; more may be added.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MdnsConfig {
     /// Instance name: user friendly, at most 63 bytes, e.g.
     /// `Dishwasher ExampleCompany EEB01M3EU` (SHIP TS 7.1).
@@ -47,6 +49,23 @@ pub struct MdnsConfig {
     pub device_type: Option<String>,
     /// Model (TXT `model`), at most 32 bytes.
     pub model: Option<String>,
+    /// The network interfaces to announce the node and browse for others on. Default:
+    /// all.
+    pub interfaces: Interfaces,
+}
+
+impl MdnsConfig {
+    /// Announces the node as `instance` on every network interface, without brand,
+    /// device type or model.
+    pub fn new(instance: impl Into<String>) -> Self {
+        Self {
+            instance: instance.into(),
+            brand: None,
+            device_type: None,
+            model: None,
+            interfaces: Interfaces::All,
+        }
+    }
 }
 
 /// The SHIP settings of the connection with a peer. The node sets
@@ -142,12 +161,7 @@ impl NodeConfig {
             ship_id,
             listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 4711),
             path: "/ship/".to_owned(),
-            mdns: Some(MdnsConfig {
-                instance: instance.into(),
-                brand: None,
-                device_type: None,
-                model: None,
-            }),
+            mdns: Some(MdnsConfig::new(instance)),
             peers: PeersConfig::default(),
             max_handshakes: NonZeroUsize::new(8).unwrap_or(NonZeroUsize::MIN),
             connection_config: Arc::new(move |_| Config::new(config_id.clone())),
@@ -443,7 +457,7 @@ fn start_mdns(
     mdns: &MdnsConfig,
     port: u16,
 ) -> Result<(Discovery, Browser, Renames), DiscoveryError> {
-    let discovery = Discovery::new()?;
+    let discovery = Discovery::with_interfaces(&mdns.interfaces)?;
     discovery.announce(&Announcement {
         instance: mdns.instance.clone(),
         host: config.ship_id.clone(),
